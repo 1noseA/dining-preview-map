@@ -151,10 +151,13 @@ sequenceDiagram
 
     User->>PostForm: 保存
     PostForm->>ServerAction: 投稿データ送信
-    ServerAction->>Database: posts INSERT
-
-    alt パーソナルログあり
-        ServerAction->>Database: personal_logs INSERT
+    alt 店舗プロファイル投稿
+        ServerAction->>Database: store_profiles INSERT
+    else 来店ログ投稿
+        ServerAction->>Database: visit_logs INSERT
+        alt パーソナルログあり
+            ServerAction->>Database: personal_logs INSERT
+        end
     end
 
     Database-->>ServerAction: 成功
@@ -456,19 +459,19 @@ interface CreateVisitLogInput {
   dayOfWeek?: DayOfWeek;
   timeSlot?: TimeSlot;
   crowdedness?: Rating1To5;
-  waitTimeSeating?: WaitTimeRange;
-  waitTimeServing?: WaitTimeRange;
+  waitTimeSeating?: WaitTimeBucket;
+  waitTimeServing?: WaitTimeBucket;
   portionSize?: Rating1To5;
   // パーソナルログ（常に非公開）
-  anxietyBefore?: Rating1To5;
-  anxietyAfter?: Rating1To5;
+  anxietyBefore?: Rating1To10;
+  anxietyAfter?: Rating1To10;
   personalMemo?: string;
 }
 
 type Rating1To5 = 1 | 2 | 3 | 4 | 5;
 type DayOfWeek = 'MON' | 'TUE' | 'WED' | 'THU' | 'FRI' | 'SAT' | 'SUN';
 type TimeSlot = 'MORNING' | 'LUNCH' | 'AFTERNOON' | 'DINNER' | 'NIGHT';
-type WaitTimeRange = '0-5' | '5-10' | '10-15' | '15-30' | '30+';
+type WaitTimeBucket = '0' | '5' | '10' | '15' | '30' | '45' | '60' | '60+';
 
 type PostError =
   | { type: 'VALIDATION_ERROR'; field: string; message: string }
@@ -686,9 +689,19 @@ interface WantToGoPlace {
 ```typescript
 interface UserProfileService {
   getProfile(userId: string): Promise<Result<UserProfile, ProfileError>>;
+  getPublicProfile(userId: string): Promise<Result<PublicUserProfile, ProfileError>>;
   updateDisplayName(userId: string, displayName: string): Promise<Result<UserProfile, ProfileError>>;
   updateConcernPoints(userId: string, points: ConcernPoint[]): Promise<Result<UserProfile, ProfileError>>;
   updateAttributes(userId: string, attrs: UserAttributes): Promise<Result<UserProfile, ProfileError>>;
+}
+
+interface PublicUserProfile {
+  userId: string;
+  displayName: string | null;
+  points: number;
+  personType: 'AFFECTED' | 'NOT_AFFECTED' | 'NO_ANSWER' | null;  // 非公開時はnull
+  gender: 'MALE' | 'FEMALE' | 'OTHER' | 'NO_ANSWER' | null;      // 非公開時はnull
+  age: number | null;                                             // 非公開時はnull
 }
 
 interface UserProfile {
@@ -925,8 +938,8 @@ erDiagram
 
     Reaction {
         uuid id PK
-        string post_type
-        uuid post_id
+        uuid store_profile_id FK
+        uuid visit_log_id FK
         uuid user_id FK
         string reaction_type
         timestamp created_at
@@ -937,7 +950,8 @@ erDiagram
 
 **Structure Definition**:
 - `users`: Supabase Auth管理（auth.users）
-- `user_profiles`: 1:1でusersに紐づく。表示名、累計ポイント、属性（項目ごとに公開/非公開設定）
+- `user_profiles`: 1:1でusersに紐づく。表示名、累計ポイント、属性（項目ごとに公開/非公開設定）。RLSで自分のみアクセス可
+- `public_user_profiles`: 他ユーザーのプロフィール閲覧用View。is_*_publicフラグに基づき非公開項目はNULL
 - `store_profiles`: 店舗プロファイル（変わりにくい情報）
 - `visit_logs`: 来店ログ（その日で変わる情報）
 - `personal_logs`: パーソナルログ（visit_logsに紐づく、RLS分離）
@@ -1093,18 +1107,26 @@ CREATE TABLE badges (
   UNIQUE(user_id, badge_type)
 );
 
--- リアクション (reactions) - store_profiles/visit_logs両方対応
+-- リアクション (reactions) - store_profiles/visit_logs両方対応（FK2カラム方式）
 CREATE TABLE reactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- リアクションID
-  post_type TEXT NOT NULL CHECK (post_type IN ('store_profile', 'visit_log')),      -- 投稿種別
-  post_id UUID NOT NULL,                                                            -- 投稿ID
+  store_profile_id UUID REFERENCES store_profiles(id) ON DELETE CASCADE,            -- 店舗プロファイルID（どちらか一方のみ設定）
+  visit_log_id UUID REFERENCES visit_logs(id) ON DELETE CASCADE,                    -- 来店ログID（どちらか一方のみ設定）
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- リアクションしたユーザーID
   reaction_type TEXT NOT NULL DEFAULT 'thanks',                                     -- リアクション種別
   created_at TIMESTAMPTZ DEFAULT now(),                                             -- リアクション日時
-  UNIQUE(post_type, post_id, user_id)
+  -- どちらか一方のみ設定されていることを保証
+  CHECK (
+    (store_profile_id IS NOT NULL AND visit_log_id IS NULL) OR
+    (store_profile_id IS NULL AND visit_log_id IS NOT NULL)
+  ),
+  -- 同一投稿への重複リアクション防止
+  UNIQUE(store_profile_id, user_id),
+  UNIQUE(visit_log_id, user_id)
 );
 
-CREATE INDEX idx_reactions_post ON reactions(post_type, post_id);
+CREATE INDEX idx_reactions_store_profile ON reactions(store_profile_id) WHERE store_profile_id IS NOT NULL;
+CREATE INDEX idx_reactions_visit_log ON reactions(visit_log_id) WHERE visit_log_id IS NOT NULL;
 
 -- RLSポリシー
 ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
@@ -1116,15 +1138,24 @@ ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE badges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reactions ENABLE ROW LEVEL SECURITY;
 
--- user_profiles: 自分は全て読み書き、他者は公開項目のみ閲覧
+-- user_profiles: 自分のみ（RLSは行レベルのため、カラムレベル公開制御はViewで対応）
 CREATE POLICY "Users can view own profile" ON user_profiles
   FOR SELECT USING ((SELECT auth.uid()) = user_id);
-CREATE POLICY "Users can view public profile fields" ON user_profiles
-  FOR SELECT USING (true);
 CREATE POLICY "Users can update own profile" ON user_profiles
   FOR UPDATE USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can insert own profile" ON user_profiles
   FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+
+-- 公開プロフィール用View（is_*_publicフラグに基づいてカラムを出し分け）
+CREATE VIEW public_user_profiles AS
+SELECT
+  user_id,
+  display_name,
+  points,
+  CASE WHEN is_person_type_public THEN person_type ELSE NULL END AS person_type,
+  CASE WHEN is_gender_public THEN gender ELSE NULL END AS gender,
+  CASE WHEN is_age_public THEN age ELSE NULL END AS age
+FROM user_profiles;
 
 -- store_profiles: 自分は全て、他者は公開のみ
 CREATE POLICY "Users can view own store profiles" ON store_profiles
