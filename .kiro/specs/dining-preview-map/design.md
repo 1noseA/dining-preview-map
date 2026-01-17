@@ -686,12 +686,15 @@ interface WantToGoPlace {
 ```typescript
 interface UserProfileService {
   getProfile(userId: string): Promise<Result<UserProfile, ProfileError>>;
+  updateDisplayName(userId: string, displayName: string): Promise<Result<UserProfile, ProfileError>>;
   updateConcernPoints(userId: string, points: ConcernPoint[]): Promise<Result<UserProfile, ProfileError>>;
   updateAttributes(userId: string, attrs: UserAttributes): Promise<Result<UserProfile, ProfileError>>;
 }
 
 interface UserProfile {
   userId: string;
+  displayName: string | null;
+  points: number;
   concernPoints: ConcernPoint[];
   attributes: UserAttributes;
   createdAt: string;
@@ -702,8 +705,11 @@ type ConcernPoint = 'TOILET' | 'NOISE' | 'CROWDEDNESS' | 'STAFF_INTERACTION' | '
 
 interface UserAttributes {
   personType: 'AFFECTED' | 'NOT_AFFECTED' | 'NO_ANSWER';
+  isPersonTypePublic: boolean;
   gender: 'MALE' | 'FEMALE' | 'OTHER' | 'NO_ANSWER';
-  isPublic: boolean;
+  isGenderPublic: boolean;
+  age: number | null;
+  isAgePublic: boolean;
 }
 ```
 
@@ -732,8 +738,8 @@ interface UserAttributes {
 ##### Service Interface
 ```typescript
 interface PointService {
-  calculateAndAwardPoints(postId: string, postData: Post): Promise<Result<PointAward, PointError>>;
-  getUserPoints(userId: string): Promise<Result<UserPoints, PointError>>;
+  calculateAndAwardPoints(userId: string, postData: Post): Promise<Result<PointAward, PointError>>;
+  getUserPoints(userId: string): Promise<Result<number, PointError>>;
   getUserBadges(userId: string): Promise<Result<Badge[], PointError>>;
 }
 
@@ -741,18 +747,7 @@ interface PointAward {
   basePoints: number;
   bonusPoints: number;
   totalPoints: number;
-  breakdown: PointBreakdown[];
-}
-
-interface PointBreakdown {
-  reason: string;
-  points: number;
-}
-
-interface UserPoints {
-  totalPoints: number;
-  weeklyPoints: number;
-  monthlyPoints: number;
+  newTotal: number;  // 加算後の累計ポイント
 }
 
 interface Badge {
@@ -764,6 +759,7 @@ interface Badge {
 ```
 
 **Implementation Notes**
+- ポイントはuser_profiles.pointsに累計として保存（履歴テーブルなし）
 - 基本ポイント: 投稿1件につき10pt
 - 品質ボーナス: 時間帯記載+5pt、混雑情報+5pt、注文・会計情報+5pt
 - 公開ボーナス: なし（公開を強制しない設計）
@@ -817,7 +813,6 @@ erDiagram
     User ||--o{ PersonalLog : owns
     User ||--o{ UserBookmark : has
     User ||--|| UserProfile : has
-    User ||--o{ Point : earns
     User ||--o{ Badge : earns
     User ||--o{ Follow : follows
     User ||--o{ Follow : followed_by
@@ -837,6 +832,8 @@ erDiagram
     UserProfile {
         uuid id PK
         uuid user_id FK
+        string display_name
+        int points
         jsonb concern_points
         string person_type
         boolean is_person_type_public
@@ -919,16 +916,6 @@ erDiagram
         timestamp created_at
     }
 
-    Point {
-        uuid id PK
-        uuid user_id FK
-        string post_type
-        uuid post_id
-        int points
-        jsonb breakdown
-        timestamp awarded_at
-    }
-
     Badge {
         uuid id PK
         uuid user_id FK
@@ -950,13 +937,13 @@ erDiagram
 
 **Structure Definition**:
 - `users`: Supabase Auth管理（auth.users）
-- `user_profiles`: 1:1でusersに紐づく。属性は項目ごとに公開/非公開設定
+- `user_profiles`: 1:1でusersに紐づく。表示名、累計ポイント、属性（項目ごとに公開/非公開設定）
 - `store_profiles`: 店舗プロファイル（変わりにくい情報）
 - `visit_logs`: 来店ログ（その日で変わる情報）
 - `personal_logs`: パーソナルログ（visit_logsに紐づく、RLS分離）
 - `user_bookmarks`: お気に入り/行きたいを統合（bookmark_typeで区別）
 - `follows`: ユーザー間フォロー関係
-- `points` / `badges`: ゲーミフィケーション
+- `badges`: バッジ（ゲーミフィケーション）
 - `reactions`: ありがとうリアクション（store_profiles/visit_logs両方対応）
 
 **Consistency & Integrity**:
@@ -974,6 +961,8 @@ erDiagram
 CREATE TABLE user_profiles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- プロフィールID
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE UNIQUE NOT NULL,         -- ユーザーID
+  display_name TEXT,                                                                -- 表示名
+  points INTEGER DEFAULT 0,                                                         -- 累計ポイント
   concern_points JSONB DEFAULT '[]'::jsonb,                                         -- 気にするポイント（複数選択）
   person_type TEXT CHECK (person_type IN ('affected', 'not_affected', 'no_answer')),-- 当事者区分
   is_person_type_public BOOLEAN DEFAULT false,                                      -- 当事者区分の公開フラグ
@@ -1039,8 +1028,8 @@ CREATE TABLE visit_logs (
   time_slot TEXT CHECK (time_slot IN ('morning', 'lunch', 'afternoon', 'dinner', 'night')),  -- 時間帯
   -- 混雑・待ち時間
   crowdedness SMALLINT CHECK (crowdedness BETWEEN 1 AND 5),                         -- 混雑度（1:空いている〜5:混雑）
-  wait_time_seating TEXT CHECK (wait_time_seating IN ('0-5', '5-10', '10-15', '15-30', '30-45', '45-30', '60+')), -- 席に着くまでの待ち時間（分）
-  wait_time_serving TEXT CHECK (wait_time_serving IN ('0-5', '5-10', '10-15', '15-30', '30-45', '45-30', '60+')), -- 提供までの待ち時間（分）
+  wait_time_seating TEXT CHECK (wait_time_seating IN ('0','5','10','15','30','45','60','60+')), -- 席に着くまでの待ち時間（分）
+  wait_time_serving TEXT CHECK (wait_time_serving IN ('0','5','10','15','30','45','60','60+')), -- 提供までの待ち時間（分）
   -- 食事量
   portion_size SMALLINT CHECK (portion_size BETWEEN 1 AND 5),                       -- 食事量（1:少ない〜5:多い）
   -- メモ
@@ -1095,19 +1084,6 @@ CREATE TABLE follows (
 CREATE INDEX idx_follows_follower ON follows(follower_id);
 CREATE INDEX idx_follows_following ON follows(following_id);
 
--- ポイント履歴 (points)
-CREATE TABLE points (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- ポイント履歴ID
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- ユーザーID
-  post_type TEXT NOT NULL CHECK (post_type IN ('store_profile', 'visit_log')),      -- 投稿種別
-  post_id UUID NOT NULL,                                                            -- 投稿ID
-  points INTEGER NOT NULL,                                                          -- 付与ポイント
-  breakdown JSONB DEFAULT '[]'::jsonb,                                              -- ポイント内訳
-  awarded_at TIMESTAMPTZ DEFAULT now()                                              -- 付与日時
-);
-
-CREATE INDEX idx_points_user_id ON points(user_id);
-
 -- バッジ (badges)
 CREATE TABLE badges (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- バッジID
@@ -1137,7 +1113,6 @@ ALTER TABLE visit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE personal_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_bookmarks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
-ALTER TABLE points ENABLE ROW LEVEL SECURITY;
 ALTER TABLE badges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reactions ENABLE ROW LEVEL SECURITY;
 
@@ -1200,9 +1175,7 @@ CREATE POLICY "Users can follow others" ON follows
 CREATE POLICY "Users can unfollow" ON follows
   FOR DELETE USING ((SELECT auth.uid()) = follower_id);
 
--- points, badges: 自分のみ
-CREATE POLICY "Users can view own points" ON points
-  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+-- badges: 自分のみ
 CREATE POLICY "Users can view own badges" ON badges
   FOR SELECT USING ((SELECT auth.uid()) = user_id);
 
