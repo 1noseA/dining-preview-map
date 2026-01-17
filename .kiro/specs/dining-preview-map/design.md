@@ -1,0 +1,1327 @@
+# Design Document
+
+## Overview
+
+**Purpose**: 外食あんしんマップは、不安症・パニック症・外食不安などの当事者が外食の不確実性を下げるための下見・作戦共有マップを提供する。従来の星評価・味中心の口コミサービスとは異なり、「行けるかどうか」の判断材料（トイレ・混雑・音量・注文方法など）を体系的に蓄積・共有する。
+
+**Users**: 不安症/パニック症の当事者、外食不安/会食恐怖を持つ人、少食・刺激に弱い人が主な対象。副次的に同行者・家族、静かな店を探す一般ユーザーも利用する。
+
+**Impact**: 新規アプリケーションとしてゼロから構築。Google Maps/Places APIとSupabaseを活用し、店舗の「あんしん情報」を収集・共有するプラットフォームを実現する。
+
+### Goals
+- 外食における不確実性を下げる情報（トイレ・混雑・音量・注文方法等）の収集と共有
+- パーソナルログの完全な非公開保護と、選択的な情報公開の両立
+- 入力負荷を最小化し、継続利用を促進するUX
+- 小規模利用時のAPIコスト最適化
+
+### Non-Goals
+- 味やコスパの評価・ランキング機能
+- 星評価による店舗の優劣付け
+- 既存口コミサービスの代替
+- リアルタイム混雑情報の提供（将来検討）
+
+---
+
+## Architecture
+
+### Architecture Pattern & Boundary Map
+
+```mermaid
+graph TB
+    subgraph Client
+        Browser[Browser Client]
+    end
+
+    subgraph NextJS[Next.js App Router]
+        Pages[Pages and Layouts]
+        ServerComponents[Server Components]
+        ClientComponents[Client Components]
+        ServerActions[Server Actions]
+        APIRoutes[API Routes]
+        Middleware[Auth Middleware]
+    end
+
+    subgraph External
+        GoogleMaps[Google Maps API]
+        GooglePlaces[Google Places API New]
+    end
+
+    subgraph Supabase
+        SupabaseAuth[Supabase Auth]
+        SupabaseDB[PostgreSQL with RLS]
+        SupabaseStorage[Supabase Storage]
+    end
+
+    subgraph Cache
+        PlaceCache[Place Details Cache]
+    end
+
+    Browser --> Pages
+    Pages --> ServerComponents
+    Pages --> ClientComponents
+    ClientComponents --> ServerActions
+    ServerComponents --> APIRoutes
+    APIRoutes --> SupabaseDB
+    ServerActions --> SupabaseDB
+    Middleware --> SupabaseAuth
+    ClientComponents --> GoogleMaps
+    APIRoutes --> GooglePlaces
+    APIRoutes --> PlaceCache
+    PlaceCache --> GooglePlaces
+```
+
+**Architecture Integration**:
+- **Selected pattern**: Next.js App Router + Feature-based Directory Structure。Server ComponentsとClient Componentsを適切に分離し、認証はMiddlewareで一元管理
+- **Domain/feature boundaries**: 認証(auth)、マップ(map)、店舗(place)、投稿(post)、ユーザー(user)の5ドメインに分離
+- **Existing patterns preserved**: N/A（新規開発）
+- **New components rationale**:
+  - PlaceCache: Google API呼び出し最適化とコスト削減
+  - RLS: パーソナルログの完全分離
+- **Steering compliance**: センシティブデータの安全設計、入力負荷最小化UI
+
+### Technology Stack
+
+| Layer | Choice / Version | Role in Feature | Notes |
+|-------|------------------|-----------------|-------|
+| Frontend | Next.js 15.2.3+ / React 19 | App Router、SSR/RSC、ルーティング | CVE-2025-29927対応のため15.2.3以上必須 |
+| UI Library | Tailwind CSS 4 / shadcn/ui | スタイリング、UIコンポーネント | 入力負荷最小化UI実現 |
+| Maps | @react-google-maps/api 2.20+ | Google Maps表示、Places Autocomplete | Client Component必須 |
+| Auth | Supabase Auth + @supabase/ssr | OAuth(Google)、Email認証、セッション管理 | Cookie-based認証 |
+| Database | Supabase PostgreSQL | ユーザーデータ、投稿、あんしん情報 | RLSで行レベルセキュリティ |
+| Storage | Supabase Storage | 将来の画像アップロード対応 | 初期リリースでは未使用 |
+| Cache | Next.js unstable_cache / Redis | Google Places APIレスポンスキャッシュ | TTL 24時間 |
+| Language | TypeScript 5.x | 型安全性 | `any`使用禁止 |
+
+---
+
+## System Flows
+
+### 認証フロー
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Browser
+    participant Middleware
+    participant SupabaseAuth
+    participant App
+
+    User->>Browser: ログインページアクセス
+    Browser->>Middleware: リクエスト
+    Middleware->>SupabaseAuth: セッション確認(getClaims)
+    alt 未認証
+        SupabaseAuth-->>Middleware: null
+        Middleware-->>Browser: ログインページ表示
+        User->>Browser: Google OAuth or Email選択
+        Browser->>SupabaseAuth: 認証リクエスト
+        SupabaseAuth-->>Browser: Cookie設定 + リダイレクト
+    else 認証済み
+        SupabaseAuth-->>Middleware: Claims
+        Middleware-->>App: 認証済みリクエスト転送
+    end
+```
+
+### 投稿作成・公開フロー
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant PostForm
+    participant PlaceSearch
+    participant GooglePlaces
+    participant ServerAction
+    participant Database
+
+    User->>PostForm: 投稿作成開始
+    User->>PlaceSearch: 店舗検索
+    PlaceSearch->>GooglePlaces: Autocomplete(session token)
+    GooglePlaces-->>PlaceSearch: 候補リスト
+    User->>PlaceSearch: 店舗選択
+    PlaceSearch->>GooglePlaces: Place Details(place_id)
+    GooglePlaces-->>PlaceSearch: 店舗情報
+    PlaceSearch-->>PostForm: place_id + displayName
+
+    User->>PostForm: あんしん情報入力
+    User->>PostForm: 公開/非公開選択(必須)
+
+    alt 公開選択
+        PostForm->>PostForm: 公開項目プレビュー表示
+        User->>PostForm: 確認
+    end
+
+    User->>PostForm: 保存
+    PostForm->>ServerAction: 投稿データ送信
+    ServerAction->>Database: posts INSERT
+
+    alt パーソナルログあり
+        ServerAction->>Database: personal_logs INSERT
+    end
+
+    Database-->>ServerAction: 成功
+    ServerAction-->>PostForm: 完了
+```
+
+### 店舗詳細表示フロー
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant PlaceDetail
+    participant Cache
+    participant GooglePlaces
+    participant Database
+
+    User->>PlaceDetail: 店舗詳細画面アクセス
+    PlaceDetail->>Cache: place_id確認
+
+    alt キャッシュヒット
+        Cache-->>PlaceDetail: キャッシュデータ
+    else キャッシュミス
+        PlaceDetail->>GooglePlaces: Place Details(field mask)
+        GooglePlaces-->>PlaceDetail: 店舗情報
+        PlaceDetail->>Cache: キャッシュ保存(TTL 24h)
+    end
+
+    PlaceDetail->>Database: あんしん情報取得(public only)
+    Database-->>PlaceDetail: 投稿データ集計
+    PlaceDetail->>PlaceDetail: サマリー計算(平均, 件数, 分布)
+    PlaceDetail-->>User: 店舗詳細表示
+```
+
+---
+
+## Requirements Traceability
+
+| Requirement | Summary | Components | Interfaces | Flows |
+|-------------|---------|------------|------------|-------|
+| 1.1-1.5 | ユーザー認証（OAuth/Email） | AuthProvider, LoginPage, Middleware | SupabaseAuthService | 認証フロー |
+| 2.1-2.6 | 店舗検索・マップ表示 | MapView, PlaceMarker, SearchBar | GoogleMapsService, PlaceSearchService | - |
+| 3.1-3.7 | 店舗詳細画面 | PlaceDetailPage, AnsinInfoPanel, VisitLogList | PlaceService, PostAggregationService | 店舗詳細表示フロー |
+| 4.1-4.7 | 店舗プロファイル投稿 | ProfilePostForm, PlaceAutocomplete | PostService, PlaceSearchService | 投稿作成フロー |
+| 5.1-5.5 | 来店ログ投稿 | VisitLogForm, PlaceAutocomplete | PostService, PersonalLogService | 投稿作成フロー |
+| 6.1-6.6 | 公開・非公開設定 | VisibilitySelector, PublicPreview | PostService | 投稿作成フロー |
+| 7.1-7.7 | マイページ | MyPage, PostList, FavoriteList, WantToGoList | UserService, PostService | - |
+| 8.1-8.5 | プロフィール設定 | ProfileSettings, ConcernPointsSelector | UserProfileService | - |
+| 9.1-9.5 | ポイント・貢献度 | PointDisplay, BadgeList | PointService, ReactionService | - |
+| 10.1-10.6 | 非機能要件 | PlaceCache, RLS Policies | CacheService | - |
+
+---
+
+## Components and Interfaces
+
+### Component Summary
+
+| Component | Domain/Layer | Intent | Req Coverage | Key Dependencies | Contracts |
+|-----------|--------------|--------|--------------|------------------|-----------|
+| AuthProvider | Auth/Provider | Supabase Auth状態管理 | 1.1-1.5 | SupabaseClient (P0) | State |
+| LoginPage | Auth/UI | ログイン画面 | 1.1-1.4 | AuthProvider (P0) | - |
+| Middleware | Auth/Infra | セッション検証・リフレッシュ | 1.1, 1.5 | SupabaseSSR (P0) | - |
+| MapView | Map/UI | Google Maps表示 | 2.1, 2.4-2.6 | GoogleMapsAPI (P0) | - |
+| SearchBar | Map/UI | エリア・カテゴリ検索 | 2.2, 2.3 | PlaceSearchService (P0) | - |
+| PlaceMarker | Map/UI | 店舗マーカー表示 | 2.4, 2.6 | MapView (P0) | - |
+| PlaceDetailPage | Place/UI | 店舗詳細画面 | 3.1-3.7 | PlaceService (P0), PostAggregationService (P0) | - |
+| AnsinInfoPanel | Place/UI | あんしん情報サマリー表示 | 3.2, 3.3, 3.7 | PostAggregationService (P1) | - |
+| ProfilePostForm | Post/UI | 店舗プロファイル入力フォーム | 4.1-4.7 | PostService (P0), PlaceSearchService (P0) | - |
+| VisitLogForm | Post/UI | 来店ログ入力フォーム | 5.1-5.5 | PostService (P0), PersonalLogService (P0) | - |
+| VisibilitySelector | Post/UI | 公開/非公開選択 | 6.1-6.6 | - | - |
+| PublicPreview | Post/UI | 公開項目プレビュー | 6.3, 6.5 | - | - |
+| MyPage | User/UI | マイページ | 7.1-7.7 | UserService (P0), PostService (P0) | - |
+| ProfileSettings | User/UI | プロフィール設定 | 8.1-8.5 | UserProfileService (P0) | - |
+| PlaceSearchService | Place/Service | Google Places検索 | 2.2, 4.1, 5.1 | GooglePlacesAPI (P0), PlaceCache (P1) | Service |
+| PlaceService | Place/Service | 店舗詳細取得 | 3.1, 3.6 | GooglePlacesAPI (P0), PlaceCache (P0) | Service |
+| PostService | Post/Service | 投稿CRUD | 4.1-4.7, 5.1-5.5, 6.1-6.6 | SupabaseDB (P0) | Service, API |
+| PostAggregationService | Post/Service | 投稿集計 | 3.2-3.4 | SupabaseDB (P0) | Service |
+| PersonalLogService | Post/Service | パーソナルログ管理 | 5.3, 6.6 | SupabaseDB (P0) | Service |
+| UserService | User/Service | ユーザー情報管理 | 7.3-7.6 | SupabaseDB (P0) | Service |
+| UserProfileService | User/Service | プロフィール管理 | 8.1-8.5 | SupabaseDB (P0) | Service |
+| PointService | Gamification/Service | ポイント計算・付与 | 9.1-9.5 | SupabaseDB (P0) | Service |
+| PlaceCache | Infra/Cache | Places APIキャッシュ | 10.4, 10.5 | Redis or unstable_cache (P0) | Service |
+
+---
+
+### Auth Domain
+
+#### AuthProvider
+
+| Field | Detail |
+|-------|--------|
+| Intent | Supabase Authの状態管理とセッション提供 |
+| Requirements | 1.1, 1.2, 1.3, 1.4, 1.5 |
+
+**Responsibilities & Constraints**
+- ブラウザクライアントでのAuth状態管理
+- セッション変更時のUIリフレッシュ
+- ログイン/ログアウト状態の提供
+
+**Dependencies**
+- External: @supabase/ssr createBrowserClient — Auth状態管理 (P0)
+
+**Contracts**: State [x]
+
+##### State Management
+```typescript
+interface AuthState {
+  user: User | null;
+  session: Session | null;
+  isLoading: boolean;
+}
+
+interface User {
+  id: string;
+  email: string;
+  createdAt: string;
+}
+```
+
+**Implementation Notes**
+- Client Componentとして実装（"use client"必須）
+- onAuthStateChangeでセッション変更を監視
+- 初期ロード時はisLoading: trueでスケルトン表示
+
+---
+
+#### Middleware
+
+| Field | Detail |
+|-------|--------|
+| Intent | リクエスト時のセッション検証とトークンリフレッシュ |
+| Requirements | 1.1, 1.5 |
+
+**Responsibilities & Constraints**
+- すべてのリクエストでセッション検証
+- 期限切れトークンの自動リフレッシュ
+- 保護ルートへの未認証アクセス時のリダイレクト
+
+**Dependencies**
+- External: @supabase/ssr createServerClient — Server側Auth (P0)
+
+**Implementation Notes**
+- `supabase.auth.getClaims()`使用（getSession()は不可）
+- 静的アセット（_next/static, favicon等）はmatcher除外
+- Cookie操作でトークンリフレッシュ
+
+---
+
+### Place Domain
+
+#### PlaceSearchService
+
+| Field | Detail |
+|-------|--------|
+| Intent | Google Places APIを用いた店舗検索 |
+| Requirements | 2.2, 4.1, 5.1 |
+
+**Responsibilities & Constraints**
+- Autocomplete APIでの店舗検索
+- セッショントークン管理による課金最適化
+- place_idの取得と返却
+
+**Dependencies**
+- External: Google Places API (New) — Autocomplete, Text Search (P0)
+- Outbound: PlaceCache — キャッシュ確認 (P1)
+
+**Contracts**: Service [x]
+
+##### Service Interface
+```typescript
+interface PlaceSearchService {
+  searchPlaces(query: string, sessionToken: string): Promise<Result<PlaceAutocompleteResult[], PlaceSearchError>>;
+  getPlaceDetails(placeId: string): Promise<Result<PlaceDetails, PlaceSearchError>>;
+}
+
+interface PlaceAutocompleteResult {
+  placeId: string;
+  displayName: string;
+  formattedAddress: string;
+  types: string[];
+}
+
+interface PlaceDetails {
+  placeId: string;
+  displayName: string;
+  formattedAddress: string;
+  location: { lat: number; lng: number };
+  types: string[];
+  businessStatus: 'OPERATIONAL' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY';
+  googleMapsUri: string;
+}
+
+type PlaceSearchError =
+  | { type: 'INVALID_REQUEST'; message: string }
+  | { type: 'QUOTA_EXCEEDED'; message: string }
+  | { type: 'NETWORK_ERROR'; message: string };
+```
+
+**Implementation Notes**
+- Field Mask: `displayName,formattedAddress,location,types,businessStatus,googleMapsUri`（Pro SKU）
+- rating, reviewsは取得しない（Enterprise SKU回避、星評価非表示）
+- セッショントークンはAutocomplete開始時に生成、Place Details取得で終了
+
+---
+
+#### PlaceService
+
+| Field | Detail |
+|-------|--------|
+| Intent | 店舗詳細情報の取得とキャッシュ管理 |
+| Requirements | 3.1, 3.6 |
+
+**Responsibilities & Constraints**
+- place_idからの詳細情報取得
+- キャッシュファースト戦略
+- Google由来情報のDB非保存
+
+**Dependencies**
+- External: Google Places API (New) — Place Details (P0)
+- Outbound: PlaceCache — キャッシュ読み書き (P0)
+
+**Contracts**: Service [x]
+
+##### Service Interface
+```typescript
+interface PlaceService {
+  getPlaceDetails(placeId: string): Promise<Result<PlaceDetails, PlaceError>>;
+  getPlacePhotos(placeId: string, maxPhotos: number): Promise<Result<PlacePhoto[], PlaceError>>;
+}
+
+interface PlacePhoto {
+  photoUri: string;
+  attribution: string;
+  widthPx: number;
+  heightPx: number;
+}
+
+type PlaceError =
+  | { type: 'NOT_FOUND'; placeId: string }
+  | { type: 'API_ERROR'; message: string }
+  | { type: 'CACHE_ERROR'; message: string };
+```
+
+**Implementation Notes**
+- キャッシュTTL: 24時間
+- 写真取得時はattribution必須表示
+- businessStatusがCLOSED_PERMANENTLYの場合はUIで明示
+
+---
+
+### Post Domain
+
+#### PostService
+
+| Field | Detail |
+|-------|--------|
+| Intent | 投稿（店舗プロファイル・来店ログ）のCRUD操作 |
+| Requirements | 4.1-4.7, 5.1-5.5, 6.1-6.6 |
+
+**Responsibilities & Constraints**
+- 投稿の作成・更新・削除
+- 公開/非公開状態の管理
+- 入力バリデーション（店舗選択必須、1項目以上入力必須）
+
+**Dependencies**
+- Inbound: ProfilePostForm, VisitLogForm — 投稿データ受信 (P0)
+- Outbound: SupabaseDB — データ永続化 (P0)
+- Outbound: PersonalLogService — パーソナルログ分離保存 (P0)
+- Outbound: PointService — ポイント計算 (P1)
+
+**Contracts**: Service [x] / API [x]
+
+##### Service Interface
+```typescript
+interface PostService {
+  createProfilePost(data: CreateProfilePostInput): Promise<Result<Post, PostError>>;
+  createVisitLog(data: CreateVisitLogInput): Promise<Result<Post, PostError>>;
+  updatePost(postId: string, data: UpdatePostInput): Promise<Result<Post, PostError>>;
+  updateVisibility(postId: string, isPublic: boolean): Promise<Result<Post, PostError>>;
+  deletePost(postId: string): Promise<Result<void, PostError>>;
+  getMyPosts(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<Post>, PostError>>;
+}
+
+interface CreateProfilePostInput {
+  placeId: string;
+  isPublic: boolean;
+  toilet?: ToiletInfo;
+  space?: SpaceInfo;
+  takeout?: TakeoutInfo;
+  ordering?: OrderingInfo;
+  payment?: PaymentInfo;
+  reservation?: ReservationInfo;
+  stayCondition?: StayConditionInfo;
+}
+
+interface CreateVisitLogInput {
+  placeId: string;
+  isPublic: boolean;
+  visitDate?: string;
+  dayOfWeek?: DayOfWeek;
+  timeSlot?: TimeSlot;
+  crowdedness?: Rating1To5;
+  waitTimeSeating?: WaitTimeRange;
+  waitTimeServing?: WaitTimeRange;
+  portionSize?: Rating1To5;
+  // パーソナルログ（常に非公開）
+  anxietyBefore?: Rating1To5;
+  anxietyAfter?: Rating1To5;
+  personalMemo?: string;
+}
+
+type Rating1To5 = 1 | 2 | 3 | 4 | 5;
+type DayOfWeek = 'MON' | 'TUE' | 'WED' | 'THU' | 'FRI' | 'SAT' | 'SUN';
+type TimeSlot = 'MORNING' | 'LUNCH' | 'AFTERNOON' | 'DINNER' | 'NIGHT';
+type WaitTimeRange = '0-5' | '5-10' | '10-15' | '15-30' | '30+';
+
+type PostError =
+  | { type: 'VALIDATION_ERROR'; field: string; message: string }
+  | { type: 'NOT_FOUND'; postId: string }
+  | { type: 'UNAUTHORIZED'; message: string }
+  | { type: 'DATABASE_ERROR'; message: string };
+```
+
+##### API Contract
+
+| Method | Endpoint | Request | Response | Errors |
+|--------|----------|---------|----------|--------|
+| POST | /api/posts/profile | CreateProfilePostInput | Post | 400, 401, 500 |
+| POST | /api/posts/visit-log | CreateVisitLogInput | Post | 400, 401, 500 |
+| PATCH | /api/posts/:id | UpdatePostInput | Post | 400, 401, 404, 500 |
+| PATCH | /api/posts/:id/visibility | { isPublic: boolean } | Post | 400, 401, 404, 500 |
+| DELETE | /api/posts/:id | - | - | 401, 404, 500 |
+| GET | /api/posts/mine | Pagination | PaginatedResult<Post> | 401, 500 |
+
+**Implementation Notes**
+- Server Actionsとして実装（API Routesより型安全）
+- バリデーション: placeId必須 + 少なくとも1項目入力
+- 公開選択は必須（未選択での保存不可）
+- 公開時は共有可能項目のみをpublic_postsビューで公開
+
+---
+
+#### PostAggregationService
+
+| Field | Detail |
+|-------|--------|
+| Intent | 店舗に対する投稿の集計・サマリー計算 |
+| Requirements | 3.2, 3.3, 3.4 |
+
+**Responsibilities & Constraints**
+- 複数投稿からの平均値・件数・分布計算
+- 時間帯別・曜日別の混雑傾向集計
+- 公開投稿のみを対象とした集計
+
+**Dependencies**
+- Inbound: PlaceDetailPage — 集計リクエスト (P0)
+- Outbound: SupabaseDB — 集計クエリ実行 (P0)
+
+**Contracts**: Service [x]
+
+##### Service Interface
+```typescript
+interface PostAggregationService {
+  getPlaceAnsinSummary(placeId: string): Promise<Result<AnsinSummary, AggregationError>>;
+  getCrowdednessTrend(placeId: string): Promise<Result<CrowdednessTrend, AggregationError>>;
+  getVisitLogs(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<PublicVisitLog>, AggregationError>>;
+}
+
+interface AnsinSummary {
+  placeId: string;
+  postCount: number;
+  toilet?: {
+    hasToilet: TriStateCount;
+    accessibility: RatingDistribution;
+    cleanliness: RatingDistribution;
+  };
+  space?: {
+    seatDistance: RatingDistribution;
+    noiseLevel: RatingDistribution;
+  };
+  ordering?: {
+    methods: OrderingMethodCount;
+  };
+  payment?: {
+    timing: PaymentTimingCount;
+    hasSelfCheckout: TriStateCount;
+    cashOnly: TriStateCount;
+  };
+  // ... 他の項目
+}
+
+interface RatingDistribution {
+  average: number;
+  count: number;
+  distribution: Record<Rating1To5, number>;
+}
+
+interface TriStateCount {
+  yes: number;
+  no: number;
+  unknown: number;
+}
+
+interface CrowdednessTrend {
+  byTimeSlot: Record<TimeSlot, RatingDistribution>;
+  byDayOfWeek: Record<DayOfWeek, RatingDistribution>;
+}
+```
+
+**Implementation Notes**
+- PostgreSQL集計関数を活用（AVG, COUNT, GROUP BY）
+- マテリアライズドビューで集計結果をキャッシュ検討（実装フェーズで判断）
+- 星評価・ランキングは計算・表示しない
+
+---
+
+#### PersonalLogService
+
+| Field | Detail |
+|-------|--------|
+| Intent | パーソナルログ（常に非公開）の管理 |
+| Requirements | 5.3, 6.6 |
+
+**Responsibilities & Constraints**
+- 不安度Before/After、体調メモの保存
+- RLSによる完全な分離（自分以外アクセス不可）
+- 暗号化検討（Vault使用）
+
+**Dependencies**
+- Inbound: PostService — パーソナルログデータ受信 (P0)
+- Outbound: SupabaseDB — データ永続化 (P0)
+
+**Contracts**: Service [x]
+
+##### Service Interface
+```typescript
+interface PersonalLogService {
+  createPersonalLog(postId: string, data: PersonalLogInput): Promise<Result<PersonalLog, PersonalLogError>>;
+  getPersonalLog(postId: string): Promise<Result<PersonalLog | null, PersonalLogError>>;
+  updatePersonalLog(postId: string, data: PersonalLogInput): Promise<Result<PersonalLog, PersonalLogError>>;
+}
+
+interface PersonalLogInput {
+  anxietyBefore?: Rating1To5;
+  anxietyAfter?: Rating1To5;
+  personalMemo?: string;
+  conditionNotes?: string;
+}
+
+interface PersonalLog {
+  id: string;
+  postId: string;
+  userId: string;
+  anxietyBefore: Rating1To5 | null;
+  anxietyAfter: Rating1To5 | null;
+  personalMemo: string | null;
+  conditionNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+```
+
+**Implementation Notes**
+- personal_logsテーブルはRLSで`auth.uid() = user_id`のみ許可
+- APIからは自分のログのみ取得可能
+- 将来的にVault暗号化を検討
+
+---
+
+### User Domain
+
+#### UserService
+
+| Field | Detail |
+|-------|--------|
+| Intent | ユーザー関連機能（お気に入り、行きたい）の管理 |
+| Requirements | 7.3-7.6 |
+
+**Responsibilities & Constraints**
+- お気に入り店舗の追加・削除・一覧取得
+- 行きたい店舗の追加・削除・一覧取得
+
+**Dependencies**
+- Outbound: SupabaseDB — データ永続化 (P0)
+
+**Contracts**: Service [x]
+
+##### Service Interface
+```typescript
+interface UserService {
+  addFavorite(userId: string, placeId: string): Promise<Result<void, UserError>>;
+  removeFavorite(userId: string, placeId: string): Promise<Result<void, UserError>>;
+  getFavorites(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<FavoritePlace>, UserError>>;
+  addWantToGo(userId: string, placeId: string): Promise<Result<void, UserError>>;
+  removeWantToGo(userId: string, placeId: string): Promise<Result<void, UserError>>;
+  getWantToGoList(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<WantToGoPlace>, UserError>>;
+}
+
+interface FavoritePlace {
+  placeId: string;
+  addedAt: string;
+}
+
+interface WantToGoPlace {
+  placeId: string;
+  addedAt: string;
+}
+```
+
+---
+
+#### UserProfileService
+
+| Field | Detail |
+|-------|--------|
+| Intent | ユーザープロフィール（気にするポイント、属性）の管理 |
+| Requirements | 8.1-8.5 |
+
+**Responsibilities & Constraints**
+- 気にするポイントの設定・更新
+- 属性情報の設定・更新
+- 属性情報のデフォルト非表示
+
+**Dependencies**
+- Outbound: SupabaseDB — データ永続化 (P0)
+
+**Contracts**: Service [x]
+
+##### Service Interface
+```typescript
+interface UserProfileService {
+  getProfile(userId: string): Promise<Result<UserProfile, ProfileError>>;
+  updateConcernPoints(userId: string, points: ConcernPoint[]): Promise<Result<UserProfile, ProfileError>>;
+  updateAttributes(userId: string, attrs: UserAttributes): Promise<Result<UserProfile, ProfileError>>;
+}
+
+interface UserProfile {
+  userId: string;
+  concernPoints: ConcernPoint[];
+  attributes: UserAttributes;
+  createdAt: string;
+  updatedAt: string;
+}
+
+type ConcernPoint = 'TOILET' | 'NOISE' | 'CROWDEDNESS' | 'STAFF_INTERACTION' | 'PORTION_SIZE' | 'ORDERING' | 'PAYMENT';
+
+interface UserAttributes {
+  personType: 'AFFECTED' | 'NOT_AFFECTED' | 'NO_ANSWER';
+  gender: 'MALE' | 'FEMALE' | 'OTHER' | 'NO_ANSWER';
+  isPublic: boolean;
+}
+```
+
+---
+
+### Gamification Domain
+
+#### PointService
+
+| Field | Detail |
+|-------|--------|
+| Intent | ポイント計算と付与 |
+| Requirements | 9.1-9.5 |
+
+**Responsibilities & Constraints**
+- 投稿保存時のポイント計算
+- 記録の質に応じた加算
+- 公開/非公開に関わらず基本ポイント付与
+
+**Dependencies**
+- Inbound: PostService — 投稿データ受信 (P0)
+- Outbound: SupabaseDB — ポイント保存 (P0)
+
+**Contracts**: Service [x]
+
+##### Service Interface
+```typescript
+interface PointService {
+  calculateAndAwardPoints(postId: string, postData: Post): Promise<Result<PointAward, PointError>>;
+  getUserPoints(userId: string): Promise<Result<UserPoints, PointError>>;
+  getUserBadges(userId: string): Promise<Result<Badge[], PointError>>;
+}
+
+interface PointAward {
+  basePoints: number;
+  bonusPoints: number;
+  totalPoints: number;
+  breakdown: PointBreakdown[];
+}
+
+interface PointBreakdown {
+  reason: string;
+  points: number;
+}
+
+interface UserPoints {
+  totalPoints: number;
+  weeklyPoints: number;
+  monthlyPoints: number;
+}
+
+interface Badge {
+  id: string;
+  name: string;
+  description: string;
+  awardedAt: string;
+}
+```
+
+**Implementation Notes**
+- 基本ポイント: 投稿1件につき10pt
+- 品質ボーナス: 時間帯記載+5pt、混雑情報+5pt、注文・会計情報+5pt
+- 公開ボーナス: なし（公開を強制しない設計）
+- バッジ: 公開投稿数に応じて付与（初めて、週1、10件等）
+
+---
+
+### Infrastructure
+
+#### PlaceCache
+
+| Field | Detail |
+|-------|--------|
+| Intent | Google Places APIレスポンスのキャッシュ |
+| Requirements | 10.4, 10.5 |
+
+**Responsibilities & Constraints**
+- place_idをキーとしたキャッシュ管理
+- TTL 24時間での自動失効
+- キャッシュミス時のAPI呼び出し
+
+**Dependencies**
+- External: Redis or Next.js unstable_cache (P0)
+
+**Contracts**: Service [x]
+
+##### Service Interface
+```typescript
+interface PlaceCache {
+  get(placeId: string): Promise<PlaceDetails | null>;
+  set(placeId: string, data: PlaceDetails, ttlSeconds?: number): Promise<void>;
+  invalidate(placeId: string): Promise<void>;
+}
+```
+
+**Implementation Notes**
+- 初期実装: Next.js unstable_cache（インフラ追加不要）
+- スケール時: Redisへ移行検討
+- TTL: 86400秒（24時間）
+
+---
+
+## Data Models
+
+### Domain Model
+
+```mermaid
+erDiagram
+    User ||--o{ StoreProfile : creates
+    User ||--o{ VisitLog : creates
+    User ||--o{ PersonalLog : owns
+    User ||--o{ UserBookmark : has
+    User ||--|| UserProfile : has
+    User ||--o{ Point : earns
+    User ||--o{ Badge : earns
+    User ||--o{ Follow : follows
+    User ||--o{ Follow : followed_by
+    VisitLog ||--o| PersonalLog : has
+    StoreProfile }o--|| Place : references
+    VisitLog }o--|| Place : references
+    UserBookmark }o--|| Place : references
+    StoreProfile ||--o{ Reaction : receives
+    VisitLog ||--o{ Reaction : receives
+
+    User {
+        uuid id PK
+        string email
+        timestamp created_at
+    }
+
+    UserProfile {
+        uuid id PK
+        uuid user_id FK
+        jsonb concern_points
+        string person_type
+        boolean is_person_type_public
+        string gender
+        boolean is_gender_public
+        int age
+        boolean is_age_public
+    }
+
+    StoreProfile {
+        uuid id PK
+        uuid user_id FK
+        string place_id
+        boolean is_public
+        string toilet_existence
+        string toilet_location
+        int toilet_accessibility
+        int toilet_cleanliness
+        int seat_distance
+        int noise_level
+        string takeout_available
+        string leftover_packable
+        jsonb ordering_methods
+        boolean has_call_bell
+        string payment_timing
+        string has_self_checkout
+        string cash_only
+        string reservation_available
+        string reservation_required
+        jsonb reservation_methods
+        text reservation_notes
+        string time_limit
+        string time_limit_duration
+        text stay_notes
+    }
+
+    VisitLog {
+        uuid id PK
+        uuid user_id FK
+        string place_id
+        boolean is_public
+        date visit_date
+        string day_of_week
+        string time_slot
+        int crowdedness
+        string wait_time_seating
+        string wait_time_serving
+        int portion_size
+        text public_memo
+    }
+
+    PersonalLog {
+        uuid id PK
+        uuid visit_log_id FK
+        uuid user_id FK
+        int anxiety_before
+        int anxiety_after
+        text personal_memo
+        text condition_notes
+    }
+
+    Place {
+        string place_id PK
+        string display_name
+        timestamp cached_at
+    }
+
+    UserBookmark {
+        uuid id PK
+        uuid user_id FK
+        string place_id
+        string bookmark_type
+        timestamp added_at
+    }
+
+    Follow {
+        uuid id PK
+        uuid follower_id FK
+        uuid following_id FK
+        timestamp created_at
+    }
+
+    Point {
+        uuid id PK
+        uuid user_id FK
+        string post_type
+        uuid post_id
+        int points
+        jsonb breakdown
+        timestamp awarded_at
+    }
+
+    Badge {
+        uuid id PK
+        uuid user_id FK
+        string badge_type
+        timestamp awarded_at
+    }
+
+    Reaction {
+        uuid id PK
+        string post_type
+        uuid post_id
+        uuid user_id FK
+        string reaction_type
+        timestamp created_at
+    }
+```
+
+### Logical Data Model
+
+**Structure Definition**:
+- `users`: Supabase Auth管理（auth.users）
+- `user_profiles`: 1:1でusersに紐づく。属性は項目ごとに公開/非公開設定
+- `store_profiles`: 店舗プロファイル（変わりにくい情報）
+- `visit_logs`: 来店ログ（その日で変わる情報）
+- `personal_logs`: パーソナルログ（visit_logsに紐づく、RLS分離）
+- `user_bookmarks`: お気に入り/行きたいを統合（bookmark_typeで区別）
+- `follows`: ユーザー間フォロー関係
+- `points` / `badges`: ゲーミフィケーション
+- `reactions`: ありがとうリアクション（store_profiles/visit_logs両方対応）
+
+**Consistency & Integrity**:
+- store_profiles.user_id, visit_logs.user_id → auth.users.id（外部キー）
+- personal_logs.user_id → auth.users.id（RLS用）
+- follows: follower_id ≠ following_id（自己フォロー禁止）
+- place_idはGoogle Places由来、DBでは参照整合性なし（外部データ）
+
+### Physical Data Model
+
+**For Supabase PostgreSQL**:
+
+```sql
+-- ユーザープロフィール
+CREATE TABLE user_profiles (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE UNIQUE NOT NULL,
+  -- 気にするポイント（複数選択）
+  concern_points JSONB DEFAULT '[]'::jsonb,
+  -- メンタル関連
+  person_type TEXT CHECK (person_type IN ('affected', 'not_affected', 'no_answer')),
+  is_person_type_public BOOLEAN DEFAULT false,
+  -- 性別
+  gender TEXT CHECK (gender IN ('male', 'female', 'other', 'no_answer')),
+  is_gender_public BOOLEAN DEFAULT false,
+  -- 年齢
+  age SMALLINT CHECK (age >= 0 AND age <= 150),
+  is_age_public BOOLEAN DEFAULT false,
+  -- タイムスタンプ
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 店舗プロファイル（変わりにくい情報）
+CREATE TABLE store_profiles (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  place_id TEXT NOT NULL,
+  is_public BOOLEAN NOT NULL,
+  -- トイレ
+  toilet_existence TEXT CHECK (toilet_existence IN ('yes', 'no', 'unknown')),
+  toilet_location TEXT,
+  toilet_accessibility SMALLINT CHECK (toilet_accessibility BETWEEN 1 AND 5),
+  toilet_cleanliness SMALLINT CHECK (toilet_cleanliness BETWEEN 1 AND 5),
+  -- 空間
+  seat_distance SMALLINT CHECK (seat_distance BETWEEN 1 AND 5),
+  noise_level SMALLINT CHECK (noise_level BETWEEN 1 AND 5),
+  -- 持ち帰り
+  takeout_available TEXT CHECK (takeout_available IN ('yes', 'no', 'unknown')),
+  leftover_packable TEXT CHECK (leftover_packable IN ('yes', 'no', 'unknown')),
+  -- 注文方法（複数選択可）
+  ordering_methods JSONB DEFAULT '[]'::jsonb,
+  has_call_bell BOOLEAN,
+  -- 会計
+  payment_timing TEXT CHECK (payment_timing IN ('before', 'after', 'unknown')),
+  has_self_checkout TEXT CHECK (has_self_checkout IN ('yes', 'no', 'unknown')),
+  cash_only TEXT CHECK (cash_only IN ('yes', 'no', 'unknown')),
+  -- 予約
+  reservation_available TEXT CHECK (reservation_available IN ('yes', 'no', 'unknown')),
+  reservation_required TEXT CHECK (reservation_required IN ('yes', 'no', 'unknown')),
+  reservation_methods JSONB DEFAULT '[]'::jsonb,
+  reservation_notes TEXT,
+  -- 滞在条件
+  time_limit TEXT CHECK (time_limit IN ('none', 'limited', 'unknown')),
+  time_limit_duration TEXT,
+  stay_notes TEXT,
+  -- タイムスタンプ
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX idx_store_profiles_place_id ON store_profiles(place_id);
+CREATE INDEX idx_store_profiles_user_id ON store_profiles(user_id);
+CREATE INDEX idx_store_profiles_is_public ON store_profiles(is_public) WHERE is_public = true;
+
+-- 来店ログ（その日で変わる情報）
+CREATE TABLE visit_logs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  place_id TEXT NOT NULL,
+  is_public BOOLEAN NOT NULL,
+  -- 日時
+  visit_date DATE,
+  day_of_week TEXT CHECK (day_of_week IN ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')),
+  time_slot TEXT CHECK (time_slot IN ('morning', 'lunch', 'afternoon', 'dinner', 'night')),
+  -- 混雑・待ち時間
+  crowdedness SMALLINT CHECK (crowdedness BETWEEN 1 AND 5),
+  wait_time_seating TEXT CHECK (wait_time_seating IN ('0-5', '5-10', '10-15', '15-30', '30+')),
+  wait_time_serving TEXT CHECK (wait_time_serving IN ('0-5', '5-10', '10-15', '15-30', '30+')),
+  -- 食事量
+  portion_size SMALLINT CHECK (portion_size BETWEEN 1 AND 5),
+  -- 公開可能なメモ
+  public_memo TEXT,
+  -- タイムスタンプ
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX idx_visit_logs_place_id ON visit_logs(place_id);
+CREATE INDEX idx_visit_logs_user_id ON visit_logs(user_id);
+CREATE INDEX idx_visit_logs_is_public ON visit_logs(is_public) WHERE is_public = true;
+
+-- パーソナルログ（完全分離・常に非公開）
+CREATE TABLE personal_logs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  visit_log_id UUID REFERENCES visit_logs(id) ON DELETE CASCADE UNIQUE NOT NULL,
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  anxiety_before SMALLINT CHECK (anxiety_before BETWEEN 1 AND 5),
+  anxiety_after SMALLINT CHECK (anxiety_after BETWEEN 1 AND 5),
+  personal_memo TEXT,
+  condition_notes TEXT,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX idx_personal_logs_user_id ON personal_logs(user_id);
+
+-- ブックマーク（お気に入り/行きたい統合）
+CREATE TABLE user_bookmarks (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  place_id TEXT NOT NULL,
+  bookmark_type TEXT NOT NULL CHECK (bookmark_type IN ('favorite', 'want_to_go')),
+  added_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(user_id, place_id, bookmark_type)
+);
+
+CREATE INDEX idx_user_bookmarks_user_id ON user_bookmarks(user_id);
+CREATE INDEX idx_user_bookmarks_type ON user_bookmarks(bookmark_type);
+
+-- フォロー
+CREATE TABLE follows (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  follower_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  following_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(follower_id, following_id),
+  CHECK (follower_id != following_id)
+);
+
+CREATE INDEX idx_follows_follower ON follows(follower_id);
+CREATE INDEX idx_follows_following ON follows(following_id);
+
+-- ポイント
+CREATE TABLE points (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  post_type TEXT NOT NULL CHECK (post_type IN ('store_profile', 'visit_log')),
+  post_id UUID NOT NULL,
+  points INTEGER NOT NULL,
+  breakdown JSONB DEFAULT '[]'::jsonb,
+  awarded_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX idx_points_user_id ON points(user_id);
+
+-- バッジ
+CREATE TABLE badges (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  badge_type TEXT NOT NULL,
+  awarded_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(user_id, badge_type)
+);
+
+-- リアクション（store_profiles/visit_logs両方対応）
+CREATE TABLE reactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  post_type TEXT NOT NULL CHECK (post_type IN ('store_profile', 'visit_log')),
+  post_id UUID NOT NULL,
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  reaction_type TEXT NOT NULL DEFAULT 'thanks',
+  created_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(post_type, post_id, user_id)
+);
+
+CREATE INDEX idx_reactions_post ON reactions(post_type, post_id);
+
+-- RLSポリシー
+ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE store_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE visit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE personal_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_bookmarks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE points ENABLE ROW LEVEL SECURITY;
+ALTER TABLE badges ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reactions ENABLE ROW LEVEL SECURITY;
+
+-- user_profiles: 自分は全て読み書き、他者は公開項目のみ閲覧
+CREATE POLICY "Users can view own profile" ON user_profiles
+  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can view public profile fields" ON user_profiles
+  FOR SELECT USING (true);
+CREATE POLICY "Users can update own profile" ON user_profiles
+  FOR UPDATE USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can insert own profile" ON user_profiles
+  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+
+-- store_profiles: 自分は全て、他者は公開のみ
+CREATE POLICY "Users can view own store profiles" ON store_profiles
+  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can view public store profiles" ON store_profiles
+  FOR SELECT USING (is_public = true);
+CREATE POLICY "Users can insert own store profiles" ON store_profiles
+  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can update own store profiles" ON store_profiles
+  FOR UPDATE USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can delete own store profiles" ON store_profiles
+  FOR DELETE USING ((SELECT auth.uid()) = user_id);
+
+-- visit_logs: 自分は全て、他者は公開のみ
+CREATE POLICY "Users can view own visit logs" ON visit_logs
+  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can view public visit logs" ON visit_logs
+  FOR SELECT USING (is_public = true);
+CREATE POLICY "Users can insert own visit logs" ON visit_logs
+  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can update own visit logs" ON visit_logs
+  FOR UPDATE USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can delete own visit logs" ON visit_logs
+  FOR DELETE USING ((SELECT auth.uid()) = user_id);
+
+-- personal_logs: 自分のみ（完全分離）
+CREATE POLICY "Users can view own personal logs" ON personal_logs
+  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can insert own personal logs" ON personal_logs
+  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can update own personal logs" ON personal_logs
+  FOR UPDATE USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can delete own personal logs" ON personal_logs
+  FOR DELETE USING ((SELECT auth.uid()) = user_id);
+
+-- user_bookmarks: 自分のみ
+CREATE POLICY "Users can manage own bookmarks" ON user_bookmarks
+  FOR ALL USING ((SELECT auth.uid()) = user_id);
+
+-- follows: 自分がフォロワーまたはフォロイーの関係を閲覧可、自分のフォローのみ追加・削除
+CREATE POLICY "Users can view follows" ON follows
+  FOR SELECT USING (
+    (SELECT auth.uid()) = follower_id OR
+    (SELECT auth.uid()) = following_id
+  );
+CREATE POLICY "Users can follow others" ON follows
+  FOR INSERT WITH CHECK ((SELECT auth.uid()) = follower_id);
+CREATE POLICY "Users can unfollow" ON follows
+  FOR DELETE USING ((SELECT auth.uid()) = follower_id);
+
+-- points, badges: 自分のみ
+CREATE POLICY "Users can view own points" ON points
+  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can view own badges" ON badges
+  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+
+-- reactions: 認証ユーザーは閲覧可、自分のリアクションのみ追加・削除
+CREATE POLICY "Authenticated can view reactions" ON reactions
+  FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Users can add own reaction" ON reactions
+  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can delete own reaction" ON reactions
+  FOR DELETE USING ((SELECT auth.uid()) = user_id);
+```
+
+---
+
+## Error Handling
+
+### Error Strategy
+
+- **User Errors (4xx)**:
+  - 入力バリデーションエラー → 該当フィールドにエラーメッセージ表示
+  - 未認証 → ログインページへリダイレクト
+  - 権限エラー → トースト通知で説明
+- **System Errors (5xx)**:
+  - API障害 → グレースフルデグラデーション（キャッシュ利用、部分表示）
+  - DB障害 → リトライ + エラー画面
+- **Business Logic Errors (422)**:
+  - 投稿バリデーション失敗 → 具体的な条件説明
+
+### Error Categories and Responses
+
+| Category | Error | Response | User Message |
+|----------|-------|----------|--------------|
+| Validation | 店舗未選択 | 400 | 店舗を選択してください |
+| Validation | 全項目未入力 | 400 | 少なくとも1つの項目を入力してください |
+| Validation | 公開設定未選択 | 400 | 公開/非公開を選択してください |
+| Auth | 未認証 | 401 | ログインが必要です |
+| Auth | セッション期限切れ | 401 | 再ログインしてください |
+| NotFound | 投稿不存在 | 404 | この投稿は存在しません |
+| External | Places API障害 | 503 | 店舗情報を取得できません。しばらくしてから再試行してください |
+| External | Places APIレート制限 | 429 | リクエストが多すぎます。しばらくお待ちください |
+| System | DB接続エラー | 500 | システムエラーが発生しました |
+
+### Monitoring
+
+- Supabase Dashboard: DB/Auth監視
+- Google Cloud Console: Places API使用量・エラー監視
+- Vercel Analytics: Next.jsパフォーマンス監視
+- エラー発生時: Sentry等でのログ収集（実装フェーズで決定）
+
+---
+
+## Testing Strategy
+
+### Unit Tests
+- PostService: 投稿作成バリデーション、公開/非公開ロジック
+- PostAggregationService: 平均値・分布計算ロジック
+- PointService: ポイント計算ロジック
+- PlaceCache: キャッシュヒット/ミス動作
+
+### Integration Tests
+- 認証フロー: Google OAuth → セッション作成 → 保護ルートアクセス
+- 投稿フロー: 店舗検索 → 投稿作成 → DB保存 → 一覧表示
+- 公開切替: 非公開→公開変更 → プレビュー表示 → 確認 → 反映
+- RLS検証: 他ユーザーのpersonal_logsアクセス不可確認
+
+### E2E Tests
+- ログイン → マップ表示 → 店舗検索 → 詳細表示 → 投稿作成
+- マイページ → 投稿編集 → 公開設定変更
+- お気に入り追加 → お気に入り一覧確認
+
+### Performance Tests
+- Places API呼び出し: キャッシュ効果測定
+- 投稿集計クエリ: 大量データ時のパフォーマンス
+- マップ表示: 多数マーカー表示時のレンダリング
+
+---
+
+## Security Considerations
+
+### 認証・認可
+- Supabase Auth + Cookie-based認証（HTTP-only）
+- Middleware経由でのセッション検証
+- RLSによる行レベルアクセス制御
+
+### データ保護
+- パーソナルログはRLSで完全分離
+- センシティブデータはVault暗号化検討
+- at rest: AES-256、in transit: TLS
+
+### APIキーセキュリティ
+- Google Maps APIキー: ドメイン制限設定
+- Supabase service_role: サーバーサイドのみ使用
+- anon keyはRLS有効化前提で使用
+
+### 脆弱性対策
+- Next.js 15.2.3以上使用（CVE-2025-29927対応）
+- 依存パッケージの定期アップデート
+- 入力サニタイゼーション
+
+---
+
+## Performance & Scalability
+
+### Target Metrics
+- 初期表示: LCP < 2.5s
+- 店舗検索レスポンス: < 500ms
+- 投稿保存: < 1s
+
+### Caching Strategy
+- Places API: 24時間キャッシュ（unstable_cache / Redis）
+- 集計結果: マテリアライズドビュー検討
+- 静的アセット: CDN（Vercel Edge）
+
+### Scaling Approaches
+- Supabase: 自動スケーリング（Proプラン以上）
+- Next.js: Vercel Edge Functions
+- 画像: 将来的にSupabase Storage + CDN

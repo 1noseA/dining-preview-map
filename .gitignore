@@ -1,0 +1,5 @@
+# Claude Code のローカル状態（対話履歴やキャッシュなど）をすべて除外
+.claude/
+
+# cc-sdd の設定ファイルのみを除外
+.kiro/settings
