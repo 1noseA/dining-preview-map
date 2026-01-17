@@ -970,129 +970,124 @@ erDiagram
 **For Supabase PostgreSQL**:
 
 ```sql
--- ユーザープロフィール
+-- ユーザープロフィール (user_profiles)
 CREATE TABLE user_profiles (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE UNIQUE NOT NULL,
-  -- 気にするポイント（複数選択）
-  concern_points JSONB DEFAULT '[]'::jsonb,
-  -- メンタル関連
-  person_type TEXT CHECK (person_type IN ('affected', 'not_affected', 'no_answer')),
-  is_person_type_public BOOLEAN DEFAULT false,
-  -- 性別
-  gender TEXT CHECK (gender IN ('male', 'female', 'other', 'no_answer')),
-  is_gender_public BOOLEAN DEFAULT false,
-  -- 年齢
-  age SMALLINT CHECK (age >= 0 AND age <= 150),
-  is_age_public BOOLEAN DEFAULT false,
-  -- タイムスタンプ
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now()
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- プロフィールID
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE UNIQUE NOT NULL,         -- ユーザーID
+  concern_points JSONB DEFAULT '[]'::jsonb,                                         -- 気にするポイント（複数選択）
+  person_type TEXT CHECK (person_type IN ('affected', 'not_affected', 'no_answer')),-- 当事者区分
+  is_person_type_public BOOLEAN DEFAULT false,                                      -- 当事者区分の公開フラグ
+  gender TEXT CHECK (gender IN ('male', 'female', 'other', 'no_answer')),           -- 性別
+  is_gender_public BOOLEAN DEFAULT false,                                           -- 性別の公開フラグ
+  age SMALLINT CHECK (age >= 0 AND age <= 150),                                     -- 年齢
+  is_age_public BOOLEAN DEFAULT false,                                              -- 年齢の公開フラグ
+  created_at TIMESTAMPTZ DEFAULT now(),                                             -- 作成日時
+  updated_at TIMESTAMPTZ DEFAULT now()                                              -- 更新日時
 );
 
--- 店舗プロファイル（変わりにくい情報）
+-- 店舗プロファイル (store_profiles) - 変わりにくい情報
 CREATE TABLE store_profiles (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  place_id TEXT NOT NULL,
-  is_public BOOLEAN NOT NULL,
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- 店舗プロファイルID
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- 投稿者ユーザーID
+  place_id TEXT NOT NULL,                                                           -- Google Place ID
+  is_public BOOLEAN NOT NULL,                                                       -- 公開フラグ
   -- トイレ
-  toilet_existence TEXT CHECK (toilet_existence IN ('yes', 'no', 'unknown')),
-  toilet_location TEXT,
-  toilet_accessibility SMALLINT CHECK (toilet_accessibility BETWEEN 1 AND 5),
-  toilet_cleanliness SMALLINT CHECK (toilet_cleanliness BETWEEN 1 AND 5),
+  toilet_existence TEXT CHECK (toilet_existence IN ('yes', 'no', 'unknown')),       -- 店内トイレ有無
+  toilet_location TEXT,                                                             -- トイレの場所
+  toilet_accessibility SMALLINT CHECK (toilet_accessibility BETWEEN 1 AND 5),       -- トイレの行きやすさ（1:行きやすい〜5:行きにくい）
+  toilet_cleanliness SMALLINT CHECK (toilet_cleanliness BETWEEN 1 AND 5),           -- トイレの清潔感（1:きれい〜5:気になる）
   -- 空間
-  seat_distance SMALLINT CHECK (seat_distance BETWEEN 1 AND 5),
-  noise_level SMALLINT CHECK (noise_level BETWEEN 1 AND 5),
+  seat_distance SMALLINT CHECK (seat_distance BETWEEN 1 AND 5),                     -- 席間距離（1:広い〜5:近い）
+  noise_level SMALLINT CHECK (noise_level BETWEEN 1 AND 5),                         -- 店内音量（1:静か〜5:うるさい）
   -- 持ち帰り
-  takeout_available TEXT CHECK (takeout_available IN ('yes', 'no', 'unknown')),
-  leftover_packable TEXT CHECK (leftover_packable IN ('yes', 'no', 'unknown')),
-  -- 注文方法（複数選択可）
-  ordering_methods JSONB DEFAULT '[]'::jsonb,
-  has_call_bell BOOLEAN,
+  takeout_available TEXT CHECK (takeout_available IN ('yes', 'no', 'unknown')),     -- テイクアウト可否
+  leftover_packable TEXT CHECK (leftover_packable IN ('yes', 'no', 'unknown')),     -- 食べ残し持ち帰り可否
+  -- 注文
+  ordering_methods JSONB DEFAULT '[]'::jsonb,                                       -- 注文方法（複数選択）
+  has_call_bell BOOLEAN,                                                            -- 呼び出しベル有無
   -- 会計
-  payment_timing TEXT CHECK (payment_timing IN ('before', 'after', 'unknown')),
-  has_self_checkout TEXT CHECK (has_self_checkout IN ('yes', 'no', 'unknown')),
-  cash_only TEXT CHECK (cash_only IN ('yes', 'no', 'unknown')),
+  payment_timing TEXT CHECK (payment_timing IN ('before', 'after', 'unknown')),     -- 会計タイミング
+  has_self_checkout TEXT CHECK (has_self_checkout IN ('yes', 'no', 'unknown')),     -- セルフ会計有無
+  cash_only TEXT CHECK (cash_only IN ('yes', 'no', 'unknown')),                     -- 現金のみ
   -- 予約
-  reservation_available TEXT CHECK (reservation_available IN ('yes', 'no', 'unknown')),
-  reservation_required TEXT CHECK (reservation_required IN ('yes', 'no', 'unknown')),
-  reservation_methods JSONB DEFAULT '[]'::jsonb,
-  reservation_notes TEXT,
+  reservation_available TEXT CHECK (reservation_available IN ('yes', 'no', 'unknown')), -- 予約可否
+  reservation_required TEXT CHECK (reservation_required IN ('yes', 'no', 'unknown')),   -- 予約必須
+  reservation_methods JSONB DEFAULT '[]'::jsonb,                                    -- 予約手段（複数選択）
+  reservation_notes TEXT,                                                           -- 予約に関する補足
   -- 滞在条件
-  time_limit TEXT CHECK (time_limit IN ('none', 'limited', 'unknown')),
-  time_limit_duration TEXT,
-  stay_notes TEXT,
+  time_limit TEXT CHECK (time_limit IN ('none', 'limited', 'unknown')),             -- 時間制限有無
+  time_limit_duration TEXT,                                                         -- 制限時間
+  stay_notes TEXT,                                                                  -- 滞在条件の補足
   -- タイムスタンプ
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now()
+  created_at TIMESTAMPTZ DEFAULT now(),                                             -- 作成日時
+  updated_at TIMESTAMPTZ DEFAULT now()                                              -- 更新日時
 );
 
 CREATE INDEX idx_store_profiles_place_id ON store_profiles(place_id);
 CREATE INDEX idx_store_profiles_user_id ON store_profiles(user_id);
 CREATE INDEX idx_store_profiles_is_public ON store_profiles(is_public) WHERE is_public = true;
 
--- 来店ログ（その日で変わる情報）
+-- 来店ログ (visit_logs) - その日で変わる情報
 CREATE TABLE visit_logs (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  place_id TEXT NOT NULL,
-  is_public BOOLEAN NOT NULL,
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- 来店ログID
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- 投稿者ユーザーID
+  place_id TEXT NOT NULL,                                                           -- Google Place ID
+  is_public BOOLEAN NOT NULL,                                                       -- 公開フラグ
   -- 日時
-  visit_date DATE,
-  day_of_week TEXT CHECK (day_of_week IN ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')),
-  time_slot TEXT CHECK (time_slot IN ('morning', 'lunch', 'afternoon', 'dinner', 'night')),
+  visit_date DATE,                                                                  -- 来店日
+  day_of_week TEXT CHECK (day_of_week IN ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')), -- 曜日
+  time_slot TEXT CHECK (time_slot IN ('morning', 'lunch', 'afternoon', 'dinner', 'night')),  -- 時間帯
   -- 混雑・待ち時間
-  crowdedness SMALLINT CHECK (crowdedness BETWEEN 1 AND 5),
-  wait_time_seating TEXT CHECK (wait_time_seating IN ('0-5', '5-10', '10-15', '15-30', '30+')),
-  wait_time_serving TEXT CHECK (wait_time_serving IN ('0-5', '5-10', '10-15', '15-30', '30+')),
+  crowdedness SMALLINT CHECK (crowdedness BETWEEN 1 AND 5),                         -- 混雑度（1:空いている〜5:混雑）
+  wait_time_seating TEXT CHECK (wait_time_seating IN ('0-5', '5-10', '10-15', '15-30', '30-45', '45-30', '60+')), -- 席に着くまでの待ち時間（分）
+  wait_time_serving TEXT CHECK (wait_time_serving IN ('0-5', '5-10', '10-15', '15-30', '30-45', '45-30', '60+')), -- 提供までの待ち時間（分）
   -- 食事量
-  portion_size SMALLINT CHECK (portion_size BETWEEN 1 AND 5),
-  -- 公開可能なメモ
-  public_memo TEXT,
+  portion_size SMALLINT CHECK (portion_size BETWEEN 1 AND 5),                       -- 食事量（1:少ない〜5:多い）
+  -- メモ
+  memo TEXT,                                                                        -- メモ
   -- タイムスタンプ
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now()
+  created_at TIMESTAMPTZ DEFAULT now(),                                             -- 作成日時
+  updated_at TIMESTAMPTZ DEFAULT now()                                              -- 更新日時
 );
 
 CREATE INDEX idx_visit_logs_place_id ON visit_logs(place_id);
 CREATE INDEX idx_visit_logs_user_id ON visit_logs(user_id);
 CREATE INDEX idx_visit_logs_is_public ON visit_logs(is_public) WHERE is_public = true;
 
--- パーソナルログ（完全分離・常に非公開）
+-- パーソナルログ (personal_logs) - 完全分離・常に非公開
 CREATE TABLE personal_logs (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  visit_log_id UUID REFERENCES visit_logs(id) ON DELETE CASCADE UNIQUE NOT NULL,
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  anxiety_before SMALLINT CHECK (anxiety_before BETWEEN 1 AND 5),
-  anxiety_after SMALLINT CHECK (anxiety_after BETWEEN 1 AND 5),
-  personal_memo TEXT,
-  condition_notes TEXT,
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now()
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- パーソナルログID
+  visit_log_id UUID REFERENCES visit_logs(id) ON DELETE CASCADE UNIQUE NOT NULL,    -- 来店ログID
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- ユーザーID
+  anxiety_before SMALLINT CHECK (anxiety_before BETWEEN 1 AND 10),                  -- 不安度Before（1:低い〜10:高い）
+  anxiety_after SMALLINT CHECK (anxiety_after BETWEEN 1 AND 10),                    -- 不安度After（1:低い〜10:高い）
+  personal_memo TEXT,                                                               -- 個人メモ
+  condition_notes TEXT,                                                             -- 体調メモ
+  created_at TIMESTAMPTZ DEFAULT now(),                                             -- 作成日時
+  updated_at TIMESTAMPTZ DEFAULT now()                                              -- 更新日時
 );
 
 CREATE INDEX idx_personal_logs_user_id ON personal_logs(user_id);
 
--- ブックマーク（お気に入り/行きたい統合）
+-- ユーザーブックマーク (user_bookmarks) - お気に入り/行きたい統合
 CREATE TABLE user_bookmarks (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  place_id TEXT NOT NULL,
-  bookmark_type TEXT NOT NULL CHECK (bookmark_type IN ('favorite', 'want_to_go')),
-  added_at TIMESTAMPTZ DEFAULT now(),
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- ブックマークID
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- ユーザーID
+  place_id TEXT NOT NULL,                                                           -- Google Place ID
+  bookmark_type TEXT NOT NULL CHECK (bookmark_type IN ('favorite', 'want_to_go')),  -- ブックマーク種別
+  added_at TIMESTAMPTZ DEFAULT now(),                                               -- 追加日時
   UNIQUE(user_id, place_id, bookmark_type)
 );
 
 CREATE INDEX idx_user_bookmarks_user_id ON user_bookmarks(user_id);
 CREATE INDEX idx_user_bookmarks_type ON user_bookmarks(bookmark_type);
 
--- フォロー
+-- フォロー (follows)
 CREATE TABLE follows (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  follower_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  following_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT now(),
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- フォローID
+  follower_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,            -- フォロワーのユーザーID
+  following_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,           -- フォロー対象のユーザーID
+  created_at TIMESTAMPTZ DEFAULT now(),                                             -- フォロー日時
   UNIQUE(follower_id, following_id),
   CHECK (follower_id != following_id)
 );
@@ -1100,36 +1095,36 @@ CREATE TABLE follows (
 CREATE INDEX idx_follows_follower ON follows(follower_id);
 CREATE INDEX idx_follows_following ON follows(following_id);
 
--- ポイント
+-- ポイント履歴 (points)
 CREATE TABLE points (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  post_type TEXT NOT NULL CHECK (post_type IN ('store_profile', 'visit_log')),
-  post_id UUID NOT NULL,
-  points INTEGER NOT NULL,
-  breakdown JSONB DEFAULT '[]'::jsonb,
-  awarded_at TIMESTAMPTZ DEFAULT now()
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- ポイント履歴ID
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- ユーザーID
+  post_type TEXT NOT NULL CHECK (post_type IN ('store_profile', 'visit_log')),      -- 投稿種別
+  post_id UUID NOT NULL,                                                            -- 投稿ID
+  points INTEGER NOT NULL,                                                          -- 付与ポイント
+  breakdown JSONB DEFAULT '[]'::jsonb,                                              -- ポイント内訳
+  awarded_at TIMESTAMPTZ DEFAULT now()                                              -- 付与日時
 );
 
 CREATE INDEX idx_points_user_id ON points(user_id);
 
--- バッジ
+-- バッジ (badges)
 CREATE TABLE badges (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  badge_type TEXT NOT NULL,
-  awarded_at TIMESTAMPTZ DEFAULT now(),
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- バッジID
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- ユーザーID
+  badge_type TEXT NOT NULL,                                                         -- バッジ種別
+  awarded_at TIMESTAMPTZ DEFAULT now(),                                             -- 獲得日時
   UNIQUE(user_id, badge_type)
 );
 
--- リアクション（store_profiles/visit_logs両方対応）
+-- リアクション (reactions) - store_profiles/visit_logs両方対応
 CREATE TABLE reactions (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  post_type TEXT NOT NULL CHECK (post_type IN ('store_profile', 'visit_log')),
-  post_id UUID NOT NULL,
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  reaction_type TEXT NOT NULL DEFAULT 'thanks',
-  created_at TIMESTAMPTZ DEFAULT now(),
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- リアクションID
+  post_type TEXT NOT NULL CHECK (post_type IN ('store_profile', 'visit_log')),      -- 投稿種別
+  post_id UUID NOT NULL,                                                            -- 投稿ID
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- リアクションしたユーザーID
+  reaction_type TEXT NOT NULL DEFAULT 'thanks',                                     -- リアクション種別
+  created_at TIMESTAMPTZ DEFAULT now(),                                             -- リアクション日時
   UNIQUE(post_type, post_id, user_id)
 );
 
