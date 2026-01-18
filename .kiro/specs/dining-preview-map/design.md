@@ -898,6 +898,8 @@ interface PlaceCache {
 
 ### Domain Model
 
+> **Note**: `place_id`はGoogle Places APIの外部参照ID。店舗情報（店名、住所等）はDBに永続保存せず、表示時にAPIから取得しPlaceCacheでキャッシュする。
+
 ```mermaid
 erDiagram
     User ||--o{ StoreProfile : creates
@@ -909,9 +911,6 @@ erDiagram
     User ||--o{ Follow : follows
     User ||--o{ Follow : followed_by
     VisitLog ||--o| PersonalLog : has
-    StoreProfile }o--|| Place : references
-    VisitLog }o--|| Place : references
-    UserBookmark }o--|| Place : references
     StoreProfile ||--o{ Reaction : receives
     VisitLog ||--o{ Reaction : receives
 
@@ -938,7 +937,7 @@ erDiagram
     StoreProfile {
         uuid id PK
         uuid user_id FK
-        string place_id
+        string place_id "Google Places API"
         boolean is_public
         string toilet_existence
         string toilet_location
@@ -965,7 +964,7 @@ erDiagram
     VisitLog {
         uuid id PK
         uuid user_id FK
-        string place_id
+        string place_id "Google Places API"
         boolean is_public
         date visit_date
         string day_of_week
@@ -987,16 +986,10 @@ erDiagram
         text condition_notes
     }
 
-    Place {
-        string place_id PK
-        string display_name
-        timestamp cached_at
-    }
-
     UserBookmark {
         uuid id PK
         uuid user_id FK
-        string place_id
+        string place_id "Google Places API"
         string bookmark_type
         timestamp added_at
     }
