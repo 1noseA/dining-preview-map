@@ -1048,7 +1048,7 @@ erDiagram
 **Structure Definition**:
 - `users`: Supabase Auth管理（auth.users）
 - `user_profiles`: 1:1でusersに紐づく。表示名、累計ポイント、属性（項目ごとに公開/非公開設定）。RLSで自分のみアクセス可
-- `public_user_profiles`: 他ユーザーのプロフィール閲覧用View。is_*_publicフラグに基づき非公開項目はNULL
+- `public_user_profiles`: 他ユーザーのプロフィール閲覧用View。is_*_publicフラグに基づき非公開項目はNULL。`security_invoker=true`でRLSをバイパスしない
 - `store_profiles`: 店舗プロファイル（変わりにくい情報）
 - `visit_logs`: 来店ログ（その日で変わる情報）
 - `personal_logs`: パーソナルログ（visit_logsに紐づく、RLS分離）
@@ -1056,6 +1056,11 @@ erDiagram
 - `follows`: ユーザー間フォロー関係
 - `badges`: バッジ（ゲーミフィケーション）
 - `reactions`: ありがとうリアクション（store_profiles/visit_logs両方対応）
+
+**セキュリティ方針**:
+- すべてのテーブルアクセスはログイン必須（`TO authenticated`）
+- 匿名ユーザー（`anon`ロール）はデータアクセス不可
+- Viewは`security_invoker=true`でRLSを適用（Postgres 15+必須）
 
 **Consistency & Integrity**:
 - store_profiles.user_id, visit_logs.user_id → auth.users.id（外部キー）
@@ -1237,15 +1242,17 @@ ALTER TABLE reactions ENABLE ROW LEVEL SECURITY;
 
 -- user_profiles: 自分のみ（RLSは行レベルのため、カラムレベル公開制御はViewで対応）
 CREATE POLICY "Users can view own profile" ON user_profiles
-  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+  FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can update own profile" ON user_profiles
-  FOR UPDATE USING ((SELECT auth.uid()) = user_id);
+  FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can insert own profile" ON user_profiles
-  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
 
 -- 公開プロフィール用View（is_*_publicフラグに基づいてカラムを出し分け）
-CREATE VIEW public_user_profiles AS
-SELECT
+-- security_invoker=true でRLSをバイパスしない（Postgres 15+必須）
+CREATE VIEW public_user_profiles
+WITH (security_invoker = true)
+AS SELECT
   user_id,
   display_name,
   points,
@@ -1254,66 +1261,66 @@ SELECT
   CASE WHEN is_age_public THEN age ELSE NULL END AS age
 FROM user_profiles;
 
--- store_profiles: 自分は全て、他者は公開のみ
+-- store_profiles: 認証ユーザーのみ（自分は全て、他者は公開のみ）
 CREATE POLICY "Users can view own store profiles" ON store_profiles
-  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+  FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can view public store profiles" ON store_profiles
-  FOR SELECT USING (is_public = true);
+  FOR SELECT TO authenticated USING (is_public = true);
 CREATE POLICY "Users can insert own store profiles" ON store_profiles
-  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can update own store profiles" ON store_profiles
-  FOR UPDATE USING ((SELECT auth.uid()) = user_id);
+  FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can delete own store profiles" ON store_profiles
-  FOR DELETE USING ((SELECT auth.uid()) = user_id);
+  FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 
--- visit_logs: 自分は全て、他者は公開のみ
+-- visit_logs: 認証ユーザーのみ（自分は全て、他者は公開のみ）
 CREATE POLICY "Users can view own visit logs" ON visit_logs
-  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+  FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can view public visit logs" ON visit_logs
-  FOR SELECT USING (is_public = true);
+  FOR SELECT TO authenticated USING (is_public = true);
 CREATE POLICY "Users can insert own visit logs" ON visit_logs
-  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can update own visit logs" ON visit_logs
-  FOR UPDATE USING ((SELECT auth.uid()) = user_id);
+  FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can delete own visit logs" ON visit_logs
-  FOR DELETE USING ((SELECT auth.uid()) = user_id);
+  FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 
 -- personal_logs: 自分のみ（完全分離）
 CREATE POLICY "Users can view own personal logs" ON personal_logs
-  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+  FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can insert own personal logs" ON personal_logs
-  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can update own personal logs" ON personal_logs
-  FOR UPDATE USING ((SELECT auth.uid()) = user_id);
+  FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can delete own personal logs" ON personal_logs
-  FOR DELETE USING ((SELECT auth.uid()) = user_id);
+  FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 
 -- user_bookmarks: 自分のみ
 CREATE POLICY "Users can manage own bookmarks" ON user_bookmarks
-  FOR ALL USING ((SELECT auth.uid()) = user_id);
+  FOR ALL TO authenticated USING ((SELECT auth.uid()) = user_id);
 
 -- follows: 自分がフォロワーまたはフォロイーの関係を閲覧可、自分のフォローのみ追加・削除
 CREATE POLICY "Users can view follows" ON follows
-  FOR SELECT USING (
+  FOR SELECT TO authenticated USING (
     (SELECT auth.uid()) = follower_id OR
     (SELECT auth.uid()) = following_id
   );
 CREATE POLICY "Users can follow others" ON follows
-  FOR INSERT WITH CHECK ((SELECT auth.uid()) = follower_id);
+  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = follower_id);
 CREATE POLICY "Users can unfollow" ON follows
-  FOR DELETE USING ((SELECT auth.uid()) = follower_id);
+  FOR DELETE TO authenticated USING ((SELECT auth.uid()) = follower_id);
 
 -- badges: 自分のみ
 CREATE POLICY "Users can view own badges" ON badges
-  FOR SELECT USING ((SELECT auth.uid()) = user_id);
+  FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
 
--- reactions: 認証ユーザーは閲覧可、自分のリアクションのみ追加・削除
+-- reactions: 認証ユーザーのみ（閲覧は全員可、追加・削除は自分のみ）
 CREATE POLICY "Authenticated can view reactions" ON reactions
   FOR SELECT TO authenticated USING (true);
 CREATE POLICY "Users can add own reaction" ON reactions
-  FOR INSERT WITH CHECK ((SELECT auth.uid()) = user_id);
+  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can delete own reaction" ON reactions
-  FOR DELETE USING ((SELECT auth.uid()) = user_id);
+  FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 ```
 
 ---
