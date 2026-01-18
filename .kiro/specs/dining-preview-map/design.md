@@ -709,12 +709,13 @@ interface PersonalLog {
 
 | Field | Detail |
 |-------|--------|
-| Intent | ユーザー関連機能（お気に入り、行きたい）の管理 |
+| Intent | ユーザー関連機能（お気に入り、行きたい、フォロー）の管理 |
 | Requirements | 7.3-7.6 |
 
 **Responsibilities & Constraints**
 - お気に入り店舗の追加・削除・一覧取得
 - 行きたい店舗の追加・削除・一覧取得
+- フォロー・フォロワー数の取得（自分のみ閲覧可能）
 
 **Dependencies**
 - Outbound: SupabaseDB — データ永続化 (P0)
@@ -724,12 +725,18 @@ interface PersonalLog {
 ##### Service Interface
 ```typescript
 interface UserService {
+  // お気に入り
   addFavorite(userId: string, placeId: string): Promise<Result<void, UserError>>;
   removeFavorite(userId: string, placeId: string): Promise<Result<void, UserError>>;
   getFavorites(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<FavoritePlace>, UserError>>;
+  // 行きたい
   addWantToGo(userId: string, placeId: string): Promise<Result<void, UserError>>;
   removeWantToGo(userId: string, placeId: string): Promise<Result<void, UserError>>;
   getWantToGoList(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<WantToGoPlace>, UserError>>;
+  // フォロー
+  followUser(targetUserId: string): Promise<Result<void, UserError>>;
+  unfollowUser(targetUserId: string): Promise<Result<void, UserError>>;
+  getFollowCounts(): Promise<Result<FollowCounts, UserError>>;
 }
 
 interface FavoritePlace {
@@ -741,7 +748,16 @@ interface WantToGoPlace {
   placeId: string;
   addedAt: string;
 }
+
+interface FollowCounts {
+  followingCount: number;  // 自分がフォローしている数
+  followerCount: number;   // 自分をフォローしている数
+}
 ```
+
+**Implementation Notes**
+- `getFollowCounts()`は認証ユーザー自身のカウントのみ取得可能（RLSで保護）
+- followsテーブルへのCOUNTクエリで集計（キャッシュ不要な小規模想定）
 
 ---
 
