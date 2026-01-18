@@ -157,6 +157,13 @@ sequenceDiagram
     participant Database
 
     User->>StoreProfileForm: 投稿作成開始
+    StoreProfileForm->>StoreProfileForm: アカウント公開設定を確認
+
+    alt アカウント非公開
+        StoreProfileForm->>StoreProfileForm: 注意文表示「自分のみ閲覧可能」
+        StoreProfileForm->>StoreProfileForm: 公開/非公開選択を非表示
+    end
+
     User->>PlaceSearchUI: 店舗検索入力
     PlaceSearchUI->>PlaceSearchAction: searchPlaces(query, sessionToken)
     PlaceSearchAction->>GooglePlaces: Autocomplete(session token)
@@ -170,11 +177,13 @@ sequenceDiagram
     PlaceSearchUI-->>StoreProfileForm: place_id + displayName
 
     User->>StoreProfileForm: あんしん情報入力
-    User->>StoreProfileForm: 公開/非公開選択(必須)
 
-    alt 公開選択
-        StoreProfileForm->>StoreProfileForm: 公開項目プレビュー表示
-        User->>StoreProfileForm: 確認
+    alt アカウント公開
+        User->>StoreProfileForm: 公開/非公開選択(必須)
+        alt 公開選択
+            StoreProfileForm->>StoreProfileForm: 公開項目プレビュー表示
+            User->>StoreProfileForm: 確認
+        end
     end
 
     User->>StoreProfileForm: 保存
@@ -197,6 +206,13 @@ sequenceDiagram
     participant Database
 
     User->>VisitLogForm: 投稿作成開始
+    VisitLogForm->>VisitLogForm: アカウント公開設定を確認
+
+    alt アカウント非公開
+        VisitLogForm->>VisitLogForm: 注意文表示「自分のみ閲覧可能」
+        VisitLogForm->>VisitLogForm: 公開/非公開選択を非表示
+    end
+
     User->>PlaceSearchUI: 店舗検索入力
     PlaceSearchUI->>PlaceSearchAction: searchPlaces(query, sessionToken)
     PlaceSearchAction->>GooglePlaces: Autocomplete(session token)
@@ -210,11 +226,13 @@ sequenceDiagram
     PlaceSearchUI-->>VisitLogForm: place_id + displayName
 
     User->>VisitLogForm: 来店情報入力
-    User->>VisitLogForm: 公開/非公開選択(必須)
 
-    alt 公開選択
-        VisitLogForm->>VisitLogForm: 公開項目プレビュー表示
-        User->>VisitLogForm: 確認
+    alt アカウント公開
+        User->>VisitLogForm: 公開/非公開選択(必須)
+        alt 公開選択
+            VisitLogForm->>VisitLogForm: 公開項目プレビュー表示
+            User->>VisitLogForm: 確認
+        end
     end
 
     User->>VisitLogForm: 保存
@@ -225,6 +243,44 @@ sequenceDiagram
     end
     Database-->>ServerAction: 成功
     ServerAction-->>VisitLogForm: 完了
+```
+
+### アカウント公開設定変更フロー
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant ProfileSettings
+    participant ConfirmDialog
+    participant ServerAction
+    participant Database
+
+    User->>ProfileSettings: アカウント設定画面を開く
+
+    alt 現在「公開」→「非公開」に変更
+        User->>ProfileSettings: 非公開を選択
+        ProfileSettings->>ConfirmDialog: 確認ダイアログ表示
+        Note over ConfirmDialog: 「アカウントを非公開にすると、<br/>これまでに公開した投稿も<br/>他のユーザーから見えなくなります。<br/>非公開にしますか？」
+        alt キャンセル
+            ConfirmDialog-->>ProfileSettings: キャンセル
+            ProfileSettings->>ProfileSettings: 設定を元に戻す
+        else 確認
+            ConfirmDialog-->>ProfileSettings: 確認
+            ProfileSettings->>ServerAction: updateAccountVisibility('PRIVATE')
+            ServerAction->>Database: user_profiles UPDATE
+            Database-->>ServerAction: 成功
+            ServerAction-->>ProfileSettings: 完了
+            ProfileSettings->>ProfileSettings: UI更新（非公開状態）
+        end
+    else 現在「非公開」→「公開」に変更
+        User->>ProfileSettings: 公開を選択
+        ProfileSettings->>ServerAction: updateAccountVisibility('PUBLIC')
+        ServerAction->>Database: user_profiles UPDATE
+        Database-->>ServerAction: 成功
+        ServerAction-->>ProfileSettings: 完了
+        ProfileSettings->>ProfileSettings: UI更新（公開状態）
+        Note over ProfileSettings: 以前 is_public=true の<br/>投稿が再び他ユーザーに表示される
+    end
 ```
 
 ### 店舗詳細表示フロー
@@ -534,6 +590,13 @@ type StoreProfileError =
 - バリデーション: placeId必須 + 少なくとも1項目入力
 - 公開選択は必須（未選択での保存不可）
 
+**アカウント非公開時のフォーム動作**
+- アカウントが非公開（`accountVisibility: 'PRIVATE'`）の場合:
+  - 投稿フォームの公開/非公開選択（VisibilitySelector）を非表示にする
+  - `is_public: false`で自動的に保存（ユーザーへの選択肢を表示しない）
+  - フォーム上部に注意文を表示: 「アカウントが非公開のため、この投稿は自分のみ閲覧可能です」
+- アカウントが公開に戻された場合、以前の投稿の`is_public`フラグに基づいて公開状態が復元される
+
 ---
 
 ### VisitLog Domain
@@ -608,6 +671,13 @@ type VisitLogError =
 - バリデーション: placeId必須 + 少なくとも1項目入力
 - 公開選択は必須（未選択での保存不可）
 - パーソナルログ項目がある場合はPersonalLogServiceに連携保存
+
+**アカウント非公開時のフォーム動作**
+- アカウントが非公開（`accountVisibility: 'PRIVATE'`）の場合:
+  - 投稿フォームの公開/非公開選択（VisibilitySelector）を非表示にする
+  - `is_public: false`で自動的に保存（ユーザーへの選択肢を表示しない）
+  - フォーム上部に注意文を表示: 「アカウントが非公開のため、この投稿は自分のみ閲覧可能です」
+- アカウントが公開に戻された場合、以前の投稿の`is_public`フラグに基づいて公開状態が復元される
 
 ---
 
@@ -866,6 +936,12 @@ interface UserAttributes {
 - `getPublicProfile()`は内部で`get_public_user_profile()`関数を呼び出す（アカウント非公開時はnull）
 - `accountVisibility: 'PRIVATE'`の場合、公開投稿も他ユーザーには表示されない
 - アバター画像はSupabase Storage（将来実装）またはGoogle OAuthのプロフィール画像URLを保存
+
+**アカウント非公開設定時の動作**
+- `updateAccountVisibility(userId, 'PRIVATE')`を呼び出す前に、UIで確認ダイアログを表示する:
+  - 「アカウントを非公開にすると、これまでに公開した投稿も他のユーザーから見えなくなります。非公開にしますか？」
+- 非公開状態でも投稿自体は`is_public`フラグを保持する（公開に戻した時に再公開可能）
+- アカウント非公開時は投稿フォームの公開/非公開選択を非表示にする（自動的に非公開として扱う）
 
 ---
 
