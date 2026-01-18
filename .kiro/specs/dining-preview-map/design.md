@@ -677,8 +677,8 @@ interface PersonalLogService {
 }
 
 interface PersonalLogInput {
-  anxietyBefore?: Rating1To5;
-  anxietyAfter?: Rating1To5;
+  anxietyBefore?: Rating1To10;
+  anxietyAfter?: Rating1To10;
   personalMemo?: string;
   conditionNotes?: string;
 }
@@ -687,8 +687,8 @@ interface PersonalLog {
   id: string;
   visitLogId: string;
   userId: string;
-  anxietyBefore: Rating1To5 | null;
-  anxietyAfter: Rating1To5 | null;
+  anxietyBefore: Rating1To10 | null;
+  anxietyAfter: Rating1To10 | null;
   personalMemo: string | null;
   conditionNotes: string | null;
   createdAt: string;
