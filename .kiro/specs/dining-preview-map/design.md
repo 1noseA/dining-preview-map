@@ -20,7 +20,7 @@
 - 既存口コミサービスの代替
 - リアルタイム混雑情報の提供（将来検討）
 
-### MVP Scope（ハッカソン向け削減）
+### MVP Scope
 
 **MVP対象（必須）**:
 - store_profiles / visit_logs / personal_logs（分離）
@@ -35,10 +35,14 @@
 |------|------|
 | follows | 重いわりに価値が伝わりにくい |
 | badges | ゲーミフィケーション過多 |
-| reactions | ゲーミフィケーション過多、RLSも複雑化 |
 | profile attributes (gender/age/person_type) | 当事者向けで心理的障壁が高い |
 | ポイント計算の質ボーナス | 単純に投稿数カウントで十分 |
 | お気に入り/行きたい | コア機能に集中 |
+
+**設計から除外（将来検討）**:
+| 機能 | 理由 | 備考 |
+|------|------|------|
+| reactions（ありがとうリアクション） | ゲーミフィケーション過多、RLS複雑化 | 要件9.4参照。将来実装時はテーブル分離方式を推奨 |
 
 **MVP判断基準**: 「90秒デモで価値が伝わるか」「店に行ける材料の共有がコアか」
 
@@ -327,7 +331,7 @@ sequenceDiagram
 | 6.1-6.6 | 公開・非公開設定 | VisibilitySelector, PublicPreview | StoreProfileService, VisitLogService | 投稿作成フロー |
 | 7.1-7.7 | マイページ | MyPage, StoreProfileList, VisitLogList, BookmarkList | UserService, StoreProfileService, VisitLogService | - |
 | 8.1-8.5 | プロフィール設定 | ProfileSettings, ConcernPointsSelector | UserProfileService | - |
-| 9.1-9.5 | ポイント・貢献度 | PointDisplay, BadgeList | PointService, ReactionService | - |
+| 9.1-9.5 | ポイント・貢献度 | PointDisplay, BadgeList | PointService | - |
 | 10.1-10.6 | 非機能要件 | PlaceCache, RLS Policies | CacheService | - |
 
 ---
@@ -1053,8 +1057,6 @@ erDiagram
     User ||--o{ Follow : follows
     User ||--o{ Follow : followed_by
     VisitLog ||--o| PersonalLog : has
-    StoreProfile ||--o{ Reaction : receives
-    VisitLog ||--o{ Reaction : receives
 
     User {
         uuid id PK
@@ -1153,15 +1155,6 @@ erDiagram
         string badge_type
         timestamp awarded_at
     }
-
-    Reaction {
-        uuid id PK
-        uuid store_profile_id FK
-        uuid visit_log_id FK
-        uuid user_id FK
-        string reaction_type
-        timestamp created_at
-    }
 ```
 
 ### Logical Data Model
@@ -1177,7 +1170,6 @@ erDiagram
 - `user_bookmarks`: お気に入り/行きたいを統合（bookmark_typeで区別）
 - `follows`: ユーザー間フォロー関係
 - `badges`: バッジ（ゲーミフィケーション）
-- `reactions`: ありがとうリアクション（store_profiles/visit_logs両方対応）
 
 **可視性ルール（1箇所集約）**:
 - 投稿が他ユーザーに見える条件: `is_public = true AND account_visibility = 'public'`
@@ -1344,34 +1336,6 @@ CREATE TABLE badges (
   UNIQUE(user_id, badge_type)
 );
 
--- リアクション (reactions) - store_profiles/visit_logs両方対応（FK2カラム方式）
-CREATE TABLE reactions (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- リアクションID
-  store_profile_id UUID REFERENCES store_profiles(id) ON DELETE CASCADE,            -- 店舗プロファイルID（どちらか一方のみ設定）
-  visit_log_id UUID REFERENCES visit_logs(id) ON DELETE CASCADE,                    -- 来店ログID（どちらか一方のみ設定）
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- リアクションしたユーザーID
-  reaction_type TEXT NOT NULL DEFAULT 'thanks',                                     -- リアクション種別
-  created_at TIMESTAMPTZ DEFAULT now(),                                             -- リアクション日時
-  -- どちらか一方のみ設定されていることを保証
-  CHECK (
-    (store_profile_id IS NOT NULL AND visit_log_id IS NULL) OR
-    (store_profile_id IS NULL AND visit_log_id IS NOT NULL)
-  )
-);
-
--- 同一投稿への重複リアクション防止（部分ユニークインデックス）
-CREATE UNIQUE INDEX uniq_reaction_store_profile
-  ON reactions(store_profile_id, user_id)
-  WHERE store_profile_id IS NOT NULL;
-
-CREATE UNIQUE INDEX uniq_reaction_visit_log
-  ON reactions(visit_log_id, user_id)
-  WHERE visit_log_id IS NOT NULL;
-
--- 検索用インデックス
-CREATE INDEX idx_reactions_store_profile ON reactions(store_profile_id) WHERE store_profile_id IS NOT NULL;
-CREATE INDEX idx_reactions_visit_log ON reactions(visit_log_id) WHERE visit_log_id IS NOT NULL;
-
 -- ============================================================
 -- updated_at 自動更新トリガ
 -- ============================================================
@@ -1410,7 +1374,6 @@ ALTER TABLE personal_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_bookmarks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE badges ENABLE ROW LEVEL SECURITY;
-ALTER TABLE reactions ENABLE ROW LEVEL SECURITY;
 
 -- ============================================================
 -- 可視性判定関数（公開判定ロジックを1箇所に集約）
@@ -1552,44 +1515,6 @@ CREATE POLICY "Users can unfollow" ON follows
 -- badges: 自分のみ
 CREATE POLICY "Users can view own badges" ON badges
   FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
-
--- reactions: 投稿が見える場合のみリアクションも見える
--- ※ MVPでは reactions 自体を削除することも検討（ゲーミフィケーション過多回避）
-CREATE POLICY "Users can view reactions on visible posts" ON reactions
-  FOR SELECT TO authenticated USING (
-    -- 自分のリアクションは常に見える
-    (SELECT auth.uid()) = user_id
-    OR
-    -- store_profileへのリアクション: その投稿が見える場合
-    (
-      store_profile_id IS NOT NULL
-      AND EXISTS (
-        SELECT 1 FROM store_profiles sp
-        WHERE sp.id = store_profile_id
-        AND (
-          sp.user_id = (SELECT auth.uid())
-          OR is_visible_to_public(sp.user_id, sp.is_public)
-        )
-      )
-    )
-    OR
-    -- visit_logへのリアクション: その投稿が見える場合
-    (
-      visit_log_id IS NOT NULL
-      AND EXISTS (
-        SELECT 1 FROM visit_logs vl
-        WHERE vl.id = visit_log_id
-        AND (
-          vl.user_id = (SELECT auth.uid())
-          OR is_visible_to_public(vl.user_id, vl.is_public)
-        )
-      )
-    )
-  );
-CREATE POLICY "Users can add own reaction" ON reactions
-  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
-CREATE POLICY "Users can delete own reaction" ON reactions
-  FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 ```
 
 ---
