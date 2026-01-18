@@ -151,9 +151,8 @@ sequenceDiagram
     participant User
     participant StoreProfileForm
     participant PlaceSearchUI
-    participant PlaceSearchAction
-    participant GooglePlaces
-    participant ServerAction
+    participant Server as Server Actions
+    participant GooglePlaces as Google Places API
     participant Database
 
     User->>StoreProfileForm: 投稿作成開始
@@ -165,15 +164,15 @@ sequenceDiagram
     end
 
     User->>PlaceSearchUI: 店舗検索入力
-    PlaceSearchUI->>PlaceSearchAction: searchPlaces(query, sessionToken)
-    PlaceSearchAction->>GooglePlaces: Autocomplete(session token)
-    GooglePlaces-->>PlaceSearchAction: 候補リスト
-    PlaceSearchAction-->>PlaceSearchUI: 候補リスト
+    PlaceSearchUI->>Server: searchPlaces(query, sessionToken)
+    Server->>GooglePlaces: Autocomplete(session token)
+    GooglePlaces-->>Server: 候補リスト
+    Server-->>PlaceSearchUI: 候補リスト
     User->>PlaceSearchUI: 店舗選択
-    PlaceSearchUI->>PlaceSearchAction: getPlaceDetails(place_id)
-    PlaceSearchAction->>GooglePlaces: Place Details(place_id)
-    GooglePlaces-->>PlaceSearchAction: 店舗情報
-    PlaceSearchAction-->>PlaceSearchUI: place_id + displayName
+    PlaceSearchUI->>Server: getPlaceDetails(place_id)
+    Server->>GooglePlaces: Place Details(place_id)
+    GooglePlaces-->>Server: 店舗情報
+    Server-->>PlaceSearchUI: place_id + displayName
     PlaceSearchUI-->>StoreProfileForm: place_id + displayName
 
     User->>StoreProfileForm: あんしん情報入力
@@ -187,10 +186,10 @@ sequenceDiagram
     end
 
     User->>StoreProfileForm: 保存
-    StoreProfileForm->>ServerAction: 投稿データ送信
-    ServerAction->>Database: store_profiles INSERT
-    Database-->>ServerAction: 成功
-    ServerAction-->>StoreProfileForm: 完了
+    StoreProfileForm->>Server: createStoreProfile(data)
+    Server->>Database: store_profiles INSERT
+    Database-->>Server: 成功
+    Server-->>StoreProfileForm: 完了
 ```
 
 ### 来店ログ投稿フロー
@@ -200,9 +199,8 @@ sequenceDiagram
     participant User
     participant VisitLogForm
     participant PlaceSearchUI
-    participant PlaceSearchAction
-    participant GooglePlaces
-    participant ServerAction
+    participant Server as Server Actions
+    participant GooglePlaces as Google Places API
     participant Database
 
     User->>VisitLogForm: 投稿作成開始
@@ -214,15 +212,15 @@ sequenceDiagram
     end
 
     User->>PlaceSearchUI: 店舗検索入力
-    PlaceSearchUI->>PlaceSearchAction: searchPlaces(query, sessionToken)
-    PlaceSearchAction->>GooglePlaces: Autocomplete(session token)
-    GooglePlaces-->>PlaceSearchAction: 候補リスト
-    PlaceSearchAction-->>PlaceSearchUI: 候補リスト
+    PlaceSearchUI->>Server: searchPlaces(query, sessionToken)
+    Server->>GooglePlaces: Autocomplete(session token)
+    GooglePlaces-->>Server: 候補リスト
+    Server-->>PlaceSearchUI: 候補リスト
     User->>PlaceSearchUI: 店舗選択
-    PlaceSearchUI->>PlaceSearchAction: getPlaceDetails(place_id)
-    PlaceSearchAction->>GooglePlaces: Place Details(place_id)
-    GooglePlaces-->>PlaceSearchAction: 店舗情報
-    PlaceSearchAction-->>PlaceSearchUI: place_id + displayName
+    PlaceSearchUI->>Server: getPlaceDetails(place_id)
+    Server->>GooglePlaces: Place Details(place_id)
+    GooglePlaces-->>Server: 店舗情報
+    Server-->>PlaceSearchUI: place_id + displayName
     PlaceSearchUI-->>VisitLogForm: place_id + displayName
 
     User->>VisitLogForm: 来店情報入力
@@ -236,13 +234,13 @@ sequenceDiagram
     end
 
     User->>VisitLogForm: 保存
-    VisitLogForm->>ServerAction: 投稿データ送信
-    ServerAction->>Database: visit_logs INSERT
+    VisitLogForm->>Server: createVisitLog(data)
+    Server->>Database: visit_logs INSERT
     alt パーソナルログあり
-        ServerAction->>Database: personal_logs INSERT
+        Server->>Database: personal_logs INSERT
     end
-    Database-->>ServerAction: 成功
-    ServerAction-->>VisitLogForm: 完了
+    Database-->>Server: 成功
+    Server-->>VisitLogForm: 完了
 ```
 
 ### アカウント公開設定変更フロー
@@ -289,28 +287,30 @@ sequenceDiagram
 sequenceDiagram
     participant User
     participant PlaceDetailPage
-    participant PlaceAction
+    participant Server as Server Actions
     participant PlaceCache
-    participant GooglePlaces
+    participant GooglePlaces as Google Places API
     participant Database
 
     User->>PlaceDetailPage: 店舗詳細画面アクセス
-    PlaceDetailPage->>PlaceAction: getPlaceDetails(place_id)
-    PlaceAction->>PlaceCache: キャッシュ確認
+    PlaceDetailPage->>Server: getPlaceDetails(place_id)
+    Server->>PlaceCache: キャッシュ確認
 
     alt キャッシュヒット
-        PlaceCache-->>PlaceAction: キャッシュデータ
+        PlaceCache-->>Server: キャッシュデータ
     else キャッシュミス
-        PlaceAction->>GooglePlaces: Place Details(field mask)
-        GooglePlaces-->>PlaceAction: 店舗情報
-        PlaceAction->>PlaceCache: キャッシュ保存(TTL 24h)
+        Server->>GooglePlaces: Place Details(field mask)
+        GooglePlaces-->>Server: 店舗情報
+        Server->>PlaceCache: キャッシュ保存(TTL 24h)
     end
 
-    PlaceAction-->>PlaceDetailPage: 店舗情報
-    PlaceDetailPage->>Database: あんしん情報取得(visible_to_public)
-    Database-->>PlaceDetailPage: 投稿データ集計
-    PlaceDetail->>PlaceDetail: サマリー計算(平均, 件数, 分布)
-    PlaceDetail-->>User: 店舗詳細表示
+    Server-->>PlaceDetailPage: 店舗情報
+    PlaceDetailPage->>Server: getPlaceAnsinSummary(place_id)
+    Server->>Database: あんしん情報取得(is_visible_to_public)
+    Database-->>Server: 投稿データ
+    Server->>Server: サマリー計算(平均, 件数, 分布)
+    Server-->>PlaceDetailPage: 集計結果
+    PlaceDetailPage-->>User: 店舗詳細表示
 ```
 
 ---
