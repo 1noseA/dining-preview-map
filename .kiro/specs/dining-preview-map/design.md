@@ -20,6 +20,28 @@
 - 既存口コミサービスの代替
 - リアルタイム混雑情報の提供（将来検討）
 
+### MVP Scope（ハッカソン向け削減）
+
+**MVP対象（必須）**:
+- store_profiles / visit_logs / personal_logs（分離）
+- 公開/非公開のプレビュー
+- PlaceCache（費用と速度に直結）
+- マップ表示 + 店舗検索
+- ユーザー認証（Google OAuth）
+- マイページ（自分の投稿一覧）
+
+**MVP対象外（後回し）**:
+| 機能 | 理由 |
+|------|------|
+| follows | 重いわりに価値が伝わりにくい |
+| badges | ゲーミフィケーション過多 |
+| reactions | ゲーミフィケーション過多、RLSも複雑化 |
+| profile attributes (gender/age/person_type) | 当事者向けで心理的障壁が高い |
+| ポイント計算の質ボーナス | 単純に投稿数カウントで十分 |
+| お気に入り/行きたい | コア機能に集中 |
+
+**MVP判断基準**: 「90秒デモで価値が伝わるか」「店に行ける材料の共有がコアか」
+
 ---
 
 ## Architecture
@@ -37,19 +59,17 @@ graph TB
         ServerComponents[Server Components]
         ClientComponents[Client Components]
         ServerActions[Server Actions]
-        APIRoutes[API Routes]
         Middleware[Auth Middleware]
     end
 
     subgraph External
-        GoogleMaps[Google Maps API]
+        GoogleMapsJS[Google Maps JavaScript API]
         GooglePlaces[Google Places API New]
     end
 
     subgraph Supabase
         SupabaseAuth[Supabase Auth]
         SupabaseDB[PostgreSQL with RLS]
-        SupabaseStorage[Supabase Storage]
     end
 
     subgraph Cache
@@ -60,13 +80,11 @@ graph TB
     Pages --> ServerComponents
     Pages --> ClientComponents
     ClientComponents --> ServerActions
-    ServerComponents --> APIRoutes
-    APIRoutes --> SupabaseDB
     ServerActions --> SupabaseDB
     Middleware --> SupabaseAuth
-    ClientComponents --> GoogleMaps
-    APIRoutes --> GooglePlaces
-    APIRoutes --> PlaceCache
+    ClientComponents -.->|地図表示のみ| GoogleMapsJS
+    ServerActions --> GooglePlaces
+    ServerActions --> PlaceCache
     PlaceCache --> GooglePlaces
 ```
 
@@ -78,6 +96,9 @@ graph TB
   - PlaceCache: Google API呼び出し最適化とコスト削減
   - RLS: パーソナルログの完全分離
 - **Steering compliance**: センシティブデータの安全設計、入力負荷最小化UI
+- **Google API呼び出し方針**:
+  - Maps JavaScript API: クライアント側で地図表示（HTTPリファラー制限必須）
+  - Places API (New): **全面サーバ経由**（Autocomplete, Place Details）。APIキーをクライアントに露出させない
 
 ### Technology Stack
 
@@ -123,23 +144,30 @@ sequenceDiagram
 
 ### 店舗プロファイル投稿フロー
 
+> **Note**: Google Places APIは全面サーバ経由。クライアントにAPIキーを露出させない。
+
 ```mermaid
 sequenceDiagram
     participant User
     participant StoreProfileForm
-    participant PlaceSearch
+    participant PlaceSearchUI
+    participant PlaceSearchAction
     participant GooglePlaces
     participant ServerAction
     participant Database
 
     User->>StoreProfileForm: 投稿作成開始
-    User->>PlaceSearch: 店舗検索
-    PlaceSearch->>GooglePlaces: Autocomplete(session token)
-    GooglePlaces-->>PlaceSearch: 候補リスト
-    User->>PlaceSearch: 店舗選択
-    PlaceSearch->>GooglePlaces: Place Details(place_id)
-    GooglePlaces-->>PlaceSearch: 店舗情報
-    PlaceSearch-->>StoreProfileForm: place_id + displayName
+    User->>PlaceSearchUI: 店舗検索入力
+    PlaceSearchUI->>PlaceSearchAction: searchPlaces(query, sessionToken)
+    PlaceSearchAction->>GooglePlaces: Autocomplete(session token)
+    GooglePlaces-->>PlaceSearchAction: 候補リスト
+    PlaceSearchAction-->>PlaceSearchUI: 候補リスト
+    User->>PlaceSearchUI: 店舗選択
+    PlaceSearchUI->>PlaceSearchAction: getPlaceDetails(place_id)
+    PlaceSearchAction->>GooglePlaces: Place Details(place_id)
+    GooglePlaces-->>PlaceSearchAction: 店舗情報
+    PlaceSearchAction-->>PlaceSearchUI: place_id + displayName
+    PlaceSearchUI-->>StoreProfileForm: place_id + displayName
 
     User->>StoreProfileForm: あんしん情報入力
     User->>StoreProfileForm: 公開/非公開選択(必須)
@@ -162,19 +190,24 @@ sequenceDiagram
 sequenceDiagram
     participant User
     participant VisitLogForm
-    participant PlaceSearch
+    participant PlaceSearchUI
+    participant PlaceSearchAction
     participant GooglePlaces
     participant ServerAction
     participant Database
 
     User->>VisitLogForm: 投稿作成開始
-    User->>PlaceSearch: 店舗検索
-    PlaceSearch->>GooglePlaces: Autocomplete(session token)
-    GooglePlaces-->>PlaceSearch: 候補リスト
-    User->>PlaceSearch: 店舗選択
-    PlaceSearch->>GooglePlaces: Place Details(place_id)
-    GooglePlaces-->>PlaceSearch: 店舗情報
-    PlaceSearch-->>VisitLogForm: place_id + displayName
+    User->>PlaceSearchUI: 店舗検索入力
+    PlaceSearchUI->>PlaceSearchAction: searchPlaces(query, sessionToken)
+    PlaceSearchAction->>GooglePlaces: Autocomplete(session token)
+    GooglePlaces-->>PlaceSearchAction: 候補リスト
+    PlaceSearchAction-->>PlaceSearchUI: 候補リスト
+    User->>PlaceSearchUI: 店舗選択
+    PlaceSearchUI->>PlaceSearchAction: getPlaceDetails(place_id)
+    PlaceSearchAction->>GooglePlaces: Place Details(place_id)
+    GooglePlaces-->>PlaceSearchAction: 店舗情報
+    PlaceSearchAction-->>PlaceSearchUI: place_id + displayName
+    PlaceSearchUI-->>VisitLogForm: place_id + displayName
 
     User->>VisitLogForm: 来店情報入力
     User->>VisitLogForm: 公開/非公開選択(必須)
@@ -199,24 +232,27 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant User
-    participant PlaceDetail
-    participant Cache
+    participant PlaceDetailPage
+    participant PlaceAction
+    participant PlaceCache
     participant GooglePlaces
     participant Database
 
-    User->>PlaceDetail: 店舗詳細画面アクセス
-    PlaceDetail->>Cache: place_id確認
+    User->>PlaceDetailPage: 店舗詳細画面アクセス
+    PlaceDetailPage->>PlaceAction: getPlaceDetails(place_id)
+    PlaceAction->>PlaceCache: キャッシュ確認
 
     alt キャッシュヒット
-        Cache-->>PlaceDetail: キャッシュデータ
+        PlaceCache-->>PlaceAction: キャッシュデータ
     else キャッシュミス
-        PlaceDetail->>GooglePlaces: Place Details(field mask)
-        GooglePlaces-->>PlaceDetail: 店舗情報
-        PlaceDetail->>Cache: キャッシュ保存(TTL 24h)
+        PlaceAction->>GooglePlaces: Place Details(field mask)
+        GooglePlaces-->>PlaceAction: 店舗情報
+        PlaceAction->>PlaceCache: キャッシュ保存(TTL 24h)
     end
 
-    PlaceDetail->>Database: あんしん情報取得(public only)
-    Database-->>PlaceDetail: 投稿データ集計
+    PlaceAction-->>PlaceDetailPage: 店舗情報
+    PlaceDetailPage->>Database: あんしん情報取得(visible_to_public)
+    Database-->>PlaceDetailPage: 投稿データ集計
     PlaceDetail->>PlaceDetail: サマリー計算(平均, 件数, 分布)
     PlaceDetail-->>User: 店舗詳細表示
 ```
@@ -1097,7 +1133,8 @@ CREATE TABLE user_profiles (
   account_visibility TEXT NOT NULL DEFAULT 'public'                                 -- アカウント公開設定
     CHECK (account_visibility IN ('public', 'private')),
   points INTEGER DEFAULT 0,                                                         -- 累計ポイント
-  concern_points JSONB DEFAULT '[]'::jsonb,                                         -- 気にするポイント（複数選択）
+  concern_points JSONB DEFAULT '[]'::jsonb                                          -- 気にするポイント（複数選択）
+    CHECK (jsonb_typeof(concern_points) = 'array'),
   person_type TEXT CHECK (person_type IN ('affected', 'not_affected', 'no_answer')),-- 当事者区分
   is_person_type_public BOOLEAN DEFAULT false,                                      -- 当事者区分の公開フラグ
   gender TEXT CHECK (gender IN ('male', 'female', 'other', 'no_answer')),           -- 性別
@@ -1127,7 +1164,8 @@ CREATE TABLE store_profiles (
   takeout_available TEXT CHECK (takeout_available IN ('yes', 'no', 'unknown')),     -- テイクアウト可否
   leftover_packable TEXT CHECK (leftover_packable IN ('yes', 'no', 'unknown')),     -- 食べ残し持ち帰り可否
   -- 注文
-  ordering_methods JSONB DEFAULT '[]'::jsonb,                                       -- 注文方法（複数選択）
+  ordering_methods JSONB DEFAULT '[]'::jsonb                                        -- 注文方法（複数選択）
+    CHECK (jsonb_typeof(ordering_methods) = 'array'),
   has_call_bell BOOLEAN,                                                            -- 呼び出しベル有無
   -- 会計
   payment_timing TEXT CHECK (payment_timing IN ('before', 'after', 'unknown')),     -- 会計タイミング
@@ -1136,7 +1174,8 @@ CREATE TABLE store_profiles (
   -- 予約
   reservation_available TEXT CHECK (reservation_available IN ('yes', 'no', 'unknown')), -- 予約可否
   reservation_required TEXT CHECK (reservation_required IN ('yes', 'no', 'unknown')),   -- 予約必須
-  reservation_methods JSONB DEFAULT '[]'::jsonb,                                    -- 予約手段（複数選択）
+  reservation_methods JSONB DEFAULT '[]'::jsonb                                     -- 予約手段（複数選択）
+    CHECK (jsonb_typeof(reservation_methods) = 'array'),
   reservation_notes TEXT,                                                           -- 予約に関する補足
   -- 滞在条件
   time_limit TEXT CHECK (time_limit IN ('none', 'limited', 'unknown')),             -- 時間制限有無
@@ -1257,6 +1296,36 @@ CREATE UNIQUE INDEX uniq_reaction_visit_log
 CREATE INDEX idx_reactions_store_profile ON reactions(store_profile_id) WHERE store_profile_id IS NOT NULL;
 CREATE INDEX idx_reactions_visit_log ON reactions(visit_log_id) WHERE visit_log_id IS NOT NULL;
 
+-- ============================================================
+-- updated_at 自動更新トリガ
+-- ============================================================
+
+CREATE OR REPLACE FUNCTION update_updated_at()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_user_profiles_updated_at
+  BEFORE UPDATE ON user_profiles
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+CREATE TRIGGER trg_store_profiles_updated_at
+  BEFORE UPDATE ON store_profiles
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+CREATE TRIGGER trg_visit_logs_updated_at
+  BEFORE UPDATE ON visit_logs
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+CREATE TRIGGER trg_personal_logs_updated_at
+  BEFORE UPDATE ON personal_logs
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
 -- RLSポリシー
 ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE store_profiles ENABLE ROW LEVEL SECURITY;
@@ -1280,6 +1349,7 @@ CREATE OR REPLACE FUNCTION is_visible_to_public(
 RETURNS BOOLEAN
 LANGUAGE sql
 SECURITY DEFINER
+SET search_path = public
 STABLE
 AS $$
   SELECT
@@ -1290,6 +1360,10 @@ AS $$
       AND account_visibility = 'public'
     )
 $$;
+
+-- 関数のEXECUTE権限をauthenticatedロールのみに制限
+REVOKE ALL ON FUNCTION is_visible_to_public(UUID, BOOLEAN) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION is_visible_to_public(UUID, BOOLEAN) TO authenticated;
 
 -- ============================================================
 -- user_profiles
@@ -1403,9 +1477,39 @@ CREATE POLICY "Users can unfollow" ON follows
 CREATE POLICY "Users can view own badges" ON badges
   FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
 
--- reactions: 認証ユーザーのみ（閲覧は全員可、追加・削除は自分のみ）
-CREATE POLICY "Authenticated can view reactions" ON reactions
-  FOR SELECT TO authenticated USING (true);
+-- reactions: 投稿が見える場合のみリアクションも見える
+-- ※ MVPでは reactions 自体を削除することも検討（ゲーミフィケーション過多回避）
+CREATE POLICY "Users can view reactions on visible posts" ON reactions
+  FOR SELECT TO authenticated USING (
+    -- 自分のリアクションは常に見える
+    (SELECT auth.uid()) = user_id
+    OR
+    -- store_profileへのリアクション: その投稿が見える場合
+    (
+      store_profile_id IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM store_profiles sp
+        WHERE sp.id = store_profile_id
+        AND (
+          sp.user_id = (SELECT auth.uid())
+          OR is_visible_to_public(sp.user_id, sp.is_public)
+        )
+      )
+    )
+    OR
+    -- visit_logへのリアクション: その投稿が見える場合
+    (
+      visit_log_id IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM visit_logs vl
+        WHERE vl.id = visit_log_id
+        AND (
+          vl.user_id = (SELECT auth.uid())
+          OR is_visible_to_public(vl.user_id, vl.is_public)
+        )
+      )
+    )
+  );
 CREATE POLICY "Users can add own reaction" ON reactions
   FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can delete own reaction" ON reactions
