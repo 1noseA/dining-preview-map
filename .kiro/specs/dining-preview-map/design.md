@@ -1196,12 +1196,19 @@ CREATE TABLE reactions (
   CHECK (
     (store_profile_id IS NOT NULL AND visit_log_id IS NULL) OR
     (store_profile_id IS NULL AND visit_log_id IS NOT NULL)
-  ),
-  -- 同一投稿への重複リアクション防止
-  UNIQUE(store_profile_id, user_id),
-  UNIQUE(visit_log_id, user_id)
+  )
 );
 
+-- 同一投稿への重複リアクション防止（部分ユニークインデックス）
+CREATE UNIQUE INDEX uniq_reaction_store_profile
+  ON reactions(store_profile_id, user_id)
+  WHERE store_profile_id IS NOT NULL;
+
+CREATE UNIQUE INDEX uniq_reaction_visit_log
+  ON reactions(visit_log_id, user_id)
+  WHERE visit_log_id IS NOT NULL;
+
+-- 検索用インデックス
 CREATE INDEX idx_reactions_store_profile ON reactions(store_profile_id) WHERE store_profile_id IS NOT NULL;
 CREATE INDEX idx_reactions_visit_log ON reactions(visit_log_id) WHERE visit_log_id IS NOT NULL;
 
