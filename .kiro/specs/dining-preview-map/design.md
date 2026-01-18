@@ -474,6 +474,7 @@ async function getStoreProfilesByPlaceId(placeId: string, pagination: Pagination
 
 interface CreateStoreProfileInput {
   placeId: string;
+  placeDisplayName: string;  // ユーザーが選択した店名（スナップショット）
   isPublic: boolean;
   toilet?: ToiletInfo;
   space?: SpaceInfo;
@@ -537,6 +538,7 @@ async function getVisitLogsByPlaceId(placeId: string, pagination: Pagination): P
 
 interface CreateVisitLogInput {
   placeId: string;
+  placeDisplayName: string;  // ユーザーが選択した店名（スナップショット）
   isPublic: boolean;
   visitDate?: string;
   dayOfWeek?: DayOfWeek;
@@ -918,7 +920,9 @@ interface PlaceCache {
 
 ### Domain Model
 
-> **Note**: `place_id`はGoogle Places APIの外部参照ID。店舗情報（店名、住所等）はDBに永続保存せず、表示時にAPIから取得しPlaceCacheでキャッシュする。
+> **Note**: `place_id`はGoogle Places APIの外部参照ID。店舗詳細情報（住所、営業時間等）はDBに永続保存せず、表示時にAPIから取得しPlaceCacheでキャッシュする。
+>
+> **店名のスナップショット**: `place_display_name`はユーザーが店舗を選択した時点の店名を保存。マイページの投稿一覧等ではAPI呼び出しなしで店名を表示可能。店舗詳細ページでは最新情報をAPIから取得する。
 
 ```mermaid
 erDiagram
@@ -959,6 +963,7 @@ erDiagram
         uuid id PK
         uuid user_id FK
         string place_id "Google Places API"
+        string place_display_name "選択時スナップショット"
         boolean is_public
         string toilet_existence
         string toilet_location
@@ -986,6 +991,7 @@ erDiagram
         uuid id PK
         uuid user_id FK
         string place_id "Google Places API"
+        string place_display_name "選択時スナップショット"
         boolean is_public
         date visit_date
         string day_of_week
@@ -1092,6 +1098,7 @@ CREATE TABLE store_profiles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- 店舗プロファイルID
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- 投稿者ユーザーID
   place_id TEXT NOT NULL,                                                           -- Google Place ID
+  place_display_name TEXT NOT NULL,                                                 -- 店名（選択時スナップショット）
   is_public BOOLEAN NOT NULL,                                                       -- 公開フラグ
   -- トイレ
   toilet_existence TEXT CHECK (toilet_existence IN ('yes', 'no', 'unknown')),       -- 店内トイレ有無
@@ -1134,6 +1141,7 @@ CREATE TABLE visit_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- 来店ログID
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- 投稿者ユーザーID
   place_id TEXT NOT NULL,                                                           -- Google Place ID
+  place_display_name TEXT NOT NULL,                                                 -- 店名（選択時スナップショット）
   is_public BOOLEAN NOT NULL,                                                       -- 公開フラグ
   -- 日時
   visit_date DATE,                                                                  -- 来店日
