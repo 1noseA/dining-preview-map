@@ -784,22 +784,22 @@ interface UserProfileService {
   getProfile(userId: string): Promise<Result<UserProfile, ProfileError>>;
   getPublicProfile(userId: string): Promise<Result<PublicUserProfile, ProfileError>>;
   updateDisplayName(userId: string, displayName: string): Promise<Result<UserProfile, ProfileError>>;
+  updateAvatar(userId: string, avatarUrl: string): Promise<Result<UserProfile, ProfileError>>;
   updateConcernPoints(userId: string, points: ConcernPoint[]): Promise<Result<UserProfile, ProfileError>>;
   updateAttributes(userId: string, attrs: UserAttributes): Promise<Result<UserProfile, ProfileError>>;
 }
 
+// 他ユーザーの公開プロフィール（MVP: 表示名とアバターのみ）
 interface PublicUserProfile {
   userId: string;
   displayName: string | null;
-  points: number;
-  personType: 'AFFECTED' | 'NOT_AFFECTED' | 'NO_ANSWER' | null;  // 非公開時はnull
-  gender: 'MALE' | 'FEMALE' | 'OTHER' | 'NO_ANSWER' | null;      // 非公開時はnull
-  age: number | null;                                             // 非公開時はnull
+  avatarUrl: string | null;
 }
 
 interface UserProfile {
   userId: string;
   displayName: string | null;
+  avatarUrl: string | null;
   points: number;
   concernPoints: ConcernPoint[];
   attributes: UserAttributes;
@@ -818,6 +818,10 @@ interface UserAttributes {
   isAgePublic: boolean;
 }
 ```
+
+**Implementation Notes**
+- `getPublicProfile()`は内部で`get_public_user_profile()`関数を呼び出す
+- アバター画像はSupabase Storage（将来実装）またはGoogle OAuthのプロフィール画像URLを保存
 
 ---
 
@@ -940,6 +944,7 @@ erDiagram
         uuid id PK
         uuid user_id FK
         string display_name
+        string avatar_url
         int points
         jsonb concern_points
         string person_type
@@ -1038,8 +1043,8 @@ erDiagram
 
 **Structure Definition**:
 - `users`: Supabase Auth管理（auth.users）
-- `user_profiles`: 1:1でusersに紐づく。表示名、累計ポイント、属性（項目ごとに公開/非公開設定）。RLSで自分のみアクセス可
-- `public_user_profiles`: 他ユーザーのプロフィール閲覧用View。is_*_publicフラグに基づき非公開項目はNULL。`security_invoker=true`でRLSをバイパスしない
+- `user_profiles`: 1:1でusersに紐づく。表示名、アバター、累計ポイント、属性（項目ごとに公開/非公開設定）。RLSで自分のみアクセス可
+- `get_public_user_profile()`: 他ユーザーの公開プロフィール取得用SECURITY DEFINER関数。display_name, avatar_urlのみ返却（MVP）
 - `store_profiles`: 店舗プロファイル（変わりにくい情報）
 - `visit_logs`: 来店ログ（その日で変わる情報）
 - `personal_logs`: パーソナルログ（visit_logsに紐づく、RLS分離）
@@ -1051,7 +1056,7 @@ erDiagram
 **セキュリティ方針**:
 - すべてのテーブルアクセスはログイン必須（`TO authenticated`）
 - 匿名ユーザー（`anon`ロール）はデータアクセス不可
-- Viewは`security_invoker=true`でRLSを適用（Postgres 15+必須）
+- 他ユーザーの公開プロフィールはSECURITY DEFINER関数経由で必要最小限のカラムのみ取得可能
 
 **Consistency & Integrity**:
 - store_profiles.user_id, visit_logs.user_id → auth.users.id（外部キー）
@@ -1069,6 +1074,7 @@ CREATE TABLE user_profiles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- プロフィールID
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE UNIQUE NOT NULL,         -- ユーザーID
   display_name TEXT,                                                                -- 表示名
+  avatar_url TEXT,                                                                  -- アバター画像URL
   points INTEGER DEFAULT 0,                                                         -- 累計ポイント
   concern_points JSONB DEFAULT '[]'::jsonb,                                         -- 気にするポイント（複数選択）
   person_type TEXT CHECK (person_type IN ('affected', 'not_affected', 'no_answer')),-- 当事者区分
@@ -1238,7 +1244,7 @@ ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE badges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reactions ENABLE ROW LEVEL SECURITY;
 
--- user_profiles: 自分のみ（RLSは行レベルのため、カラムレベル公開制御はViewで対応）
+-- user_profiles: 自分のみ（RLSで行レベル制御、他ユーザーの公開情報は関数経由で取得）
 CREATE POLICY "Users can view own profile" ON user_profiles
   FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can update own profile" ON user_profiles
@@ -1246,18 +1252,32 @@ CREATE POLICY "Users can update own profile" ON user_profiles
 CREATE POLICY "Users can insert own profile" ON user_profiles
   FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
 
--- 公開プロフィール用View（is_*_publicフラグに基づいてカラムを出し分け）
--- security_invoker=true でRLSをバイパスしない（Postgres 15+必須）
-CREATE VIEW public_user_profiles
-WITH (security_invoker = true)
-AS SELECT
-  user_id,
-  display_name,
-  points,
-  CASE WHEN is_person_type_public THEN person_type ELSE NULL END AS person_type,
-  CASE WHEN is_gender_public THEN gender ELSE NULL END AS gender,
-  CASE WHEN is_age_public THEN age ELSE NULL END AS age
-FROM user_profiles;
+-- 公開プロフィール取得用SECURITY DEFINER関数（MVP: display_name, avatar_urlのみ）
+-- RLSをバイパスして必要最小限のカラムのみ返却
+CREATE OR REPLACE FUNCTION get_public_user_profile(target_user_id UUID)
+RETURNS TABLE (
+  user_id UUID,
+  display_name TEXT,
+  avatar_url TEXT
+)
+SECURITY DEFINER
+SET search_path = public
+LANGUAGE plpgsql AS $$
+BEGIN
+  -- 認証チェック（匿名ユーザーは不可）
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    up.user_id,
+    up.display_name,
+    up.avatar_url
+  FROM user_profiles up
+  WHERE up.user_id = target_user_id;
+END;
+$$;
 
 -- store_profiles: 認証ユーザーのみ（自分は全て、他者は公開のみ）
 CREATE POLICY "Users can view own store profiles" ON store_profiles
