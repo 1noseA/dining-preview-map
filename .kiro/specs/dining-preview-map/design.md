@@ -262,8 +262,8 @@ sequenceDiagram
 | ProfileSettings | User/UI | プロフィール設定 | 8.1-8.5 | UserProfileService (P0) | - |
 | PlaceSearchService | Place/Service | Google Places検索 | 2.2, 4.1, 5.1 | GooglePlacesAPI (P0), PlaceCache (P1) | Service |
 | PlaceService | Place/Service | 店舗詳細取得 | 3.1, 3.6 | GooglePlacesAPI (P0), PlaceCache (P0) | Service |
-| StoreProfileService | StoreProfile/Service | 店舗プロファイルCRUD | 4.1-4.7, 6.1-6.6 | SupabaseDB (P0) | Service, API |
-| VisitLogService | VisitLog/Service | 来店ログCRUD | 5.1-5.5, 6.1-6.6 | SupabaseDB (P0) | Service, API |
+| StoreProfileService | StoreProfile/Service | 店舗プロファイルCRUD | 4.1-4.7, 6.1-6.6 | SupabaseDB (P0) | Server Actions |
+| VisitLogService | VisitLog/Service | 来店ログCRUD | 5.1-5.5, 6.1-6.6 | SupabaseDB (P0) | Server Actions |
 | AggregationService | Aggregation/Service | 投稿集計 | 3.2-3.4 | SupabaseDB (P0) | Service |
 | PersonalLogService | VisitLog/Service | パーソナルログ管理 | 5.3, 6.6 | SupabaseDB (P0) | Service |
 | UserService | User/Service | ユーザー情報管理 | 7.3-7.6 | SupabaseDB (P0) | Service |
@@ -457,19 +457,20 @@ type PlaceError =
 - Outbound: SupabaseDB — データ永続化 (P0)
 - Outbound: PointService — ポイント計算 (P1)
 
-**Contracts**: Service [x] / API [x]
+**Contracts**: Server Actions [x]
 
-##### Service Interface
+##### Server Actions
 ```typescript
-interface StoreProfileService {
-  create(data: CreateStoreProfileInput): Promise<Result<StoreProfile, StoreProfileError>>;
-  update(id: string, data: UpdateStoreProfileInput): Promise<Result<StoreProfile, StoreProfileError>>;
-  updateVisibility(id: string, isPublic: boolean): Promise<Result<StoreProfile, StoreProfileError>>;
-  delete(id: string): Promise<Result<void, StoreProfileError>>;
-  getById(id: string): Promise<Result<StoreProfile, StoreProfileError>>;
-  getByUserId(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<StoreProfile>, StoreProfileError>>;
-  getByPlaceId(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<StoreProfile>, StoreProfileError>>;
-}
+// app/actions/store-profile.ts
+'use server'
+
+async function createStoreProfile(data: CreateStoreProfileInput): Promise<Result<StoreProfile, StoreProfileError>>;
+async function updateStoreProfile(id: string, data: UpdateStoreProfileInput): Promise<Result<StoreProfile, StoreProfileError>>;
+async function updateStoreProfileVisibility(id: string, isPublic: boolean): Promise<Result<StoreProfile, StoreProfileError>>;
+async function deleteStoreProfile(id: string): Promise<Result<void, StoreProfileError>>;
+async function getStoreProfileById(id: string): Promise<Result<StoreProfile, StoreProfileError>>;
+async function getMyStoreProfiles(pagination: Pagination): Promise<Result<PaginatedResult<StoreProfile>, StoreProfileError>>;
+async function getStoreProfilesByPlaceId(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<StoreProfile>, StoreProfileError>>;
 
 interface CreateStoreProfileInput {
   placeId: string;
@@ -490,19 +491,9 @@ type StoreProfileError =
   | { type: 'DATABASE_ERROR'; message: string };
 ```
 
-##### API Contract
-
-| Method | Endpoint | Request | Response | Errors |
-|--------|----------|---------|----------|--------|
-| POST | /api/store-profiles | CreateStoreProfileInput | StoreProfile | 400, 401, 500 |
-| PATCH | /api/store-profiles/:id | UpdateStoreProfileInput | StoreProfile | 400, 401, 404, 500 |
-| PATCH | /api/store-profiles/:id/visibility | { isPublic: boolean } | StoreProfile | 400, 401, 404, 500 |
-| DELETE | /api/store-profiles/:id | - | - | 401, 404, 500 |
-| GET | /api/store-profiles/mine | Pagination | PaginatedResult<StoreProfile> | 401, 500 |
-| GET | /api/store-profiles/place/:placeId | Pagination | PaginatedResult<StoreProfile> | 500 |
-
 **Implementation Notes**
-- Server Actionsとして実装（API Routesより型安全）
+- Server Actionsとして実装（API Routes不使用）
+- クライアントから直接呼び出し、型安全
 - バリデーション: placeId必須 + 少なくとも1項目入力
 - 公開選択は必須（未選択での保存不可）
 
@@ -529,19 +520,20 @@ type StoreProfileError =
 - Outbound: PersonalLogService — パーソナルログ分離保存 (P0)
 - Outbound: PointService — ポイント計算 (P1)
 
-**Contracts**: Service [x] / API [x]
+**Contracts**: Server Actions [x]
 
-##### Service Interface
+##### Server Actions
 ```typescript
-interface VisitLogService {
-  create(data: CreateVisitLogInput): Promise<Result<VisitLog, VisitLogError>>;
-  update(id: string, data: UpdateVisitLogInput): Promise<Result<VisitLog, VisitLogError>>;
-  updateVisibility(id: string, isPublic: boolean): Promise<Result<VisitLog, VisitLogError>>;
-  delete(id: string): Promise<Result<void, VisitLogError>>;
-  getById(id: string): Promise<Result<VisitLog, VisitLogError>>;
-  getByUserId(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<VisitLog>, VisitLogError>>;
-  getByPlaceId(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<VisitLog>, VisitLogError>>;
-}
+// app/actions/visit-log.ts
+'use server'
+
+async function createVisitLog(data: CreateVisitLogInput): Promise<Result<VisitLog, VisitLogError>>;
+async function updateVisitLog(id: string, data: UpdateVisitLogInput): Promise<Result<VisitLog, VisitLogError>>;
+async function updateVisitLogVisibility(id: string, isPublic: boolean): Promise<Result<VisitLog, VisitLogError>>;
+async function deleteVisitLog(id: string): Promise<Result<void, VisitLogError>>;
+async function getVisitLogById(id: string): Promise<Result<VisitLog, VisitLogError>>;
+async function getMyVisitLogs(pagination: Pagination): Promise<Result<PaginatedResult<VisitLog>, VisitLogError>>;
+async function getVisitLogsByPlaceId(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<VisitLog>, VisitLogError>>;
 
 interface CreateVisitLogInput {
   placeId: string;
@@ -572,19 +564,9 @@ type VisitLogError =
   | { type: 'DATABASE_ERROR'; message: string };
 ```
 
-##### API Contract
-
-| Method | Endpoint | Request | Response | Errors |
-|--------|----------|---------|----------|--------|
-| POST | /api/visit-logs | CreateVisitLogInput | VisitLog | 400, 401, 500 |
-| PATCH | /api/visit-logs/:id | UpdateVisitLogInput | VisitLog | 400, 401, 404, 500 |
-| PATCH | /api/visit-logs/:id/visibility | { isPublic: boolean } | VisitLog | 400, 401, 404, 500 |
-| DELETE | /api/visit-logs/:id | - | - | 401, 404, 500 |
-| GET | /api/visit-logs/mine | Pagination | PaginatedResult<VisitLog> | 401, 500 |
-| GET | /api/visit-logs/place/:placeId | Pagination | PaginatedResult<VisitLog> | 500 |
-
 **Implementation Notes**
-- Server Actionsとして実装（API Routesより型安全）
+- Server Actionsとして実装（API Routes不使用）
+- クライアントから直接呼び出し、型安全
 - バリデーション: placeId必須 + 少なくとも1項目入力
 - 公開選択は必須（未選択での保存不可）
 - パーソナルログ項目がある場合はPersonalLogServiceに連携保存
