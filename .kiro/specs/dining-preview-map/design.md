@@ -72,7 +72,7 @@ graph TB
 
 **Architecture Integration**:
 - **Selected pattern**: Next.js App Router + Feature-based Directory Structure。Server ComponentsとClient Componentsを適切に分離し、認証はMiddlewareで一元管理
-- **Domain/feature boundaries**: 認証(auth)、マップ(map)、店舗(place)、投稿(post)、ユーザー(user)の5ドメインに分離
+- **Domain/feature boundaries**: 認証(auth)、マップ(map)、店舗(place)、店舗プロファイル(store-profile)、来店ログ(visit-log)、集計(aggregation)、ユーザー(user)の7ドメインに分離
 - **Existing patterns preserved**: N/A（新規開発）
 - **New components rationale**:
   - PlaceCache: Google API呼び出し最適化とコスト削減
@@ -121,47 +121,77 @@ sequenceDiagram
     end
 ```
 
-### 投稿作成・公開フロー
+### 店舗プロファイル投稿フロー
 
 ```mermaid
 sequenceDiagram
     participant User
-    participant PostForm
+    participant StoreProfileForm
     participant PlaceSearch
     participant GooglePlaces
     participant ServerAction
     participant Database
 
-    User->>PostForm: 投稿作成開始
+    User->>StoreProfileForm: 投稿作成開始
     User->>PlaceSearch: 店舗検索
     PlaceSearch->>GooglePlaces: Autocomplete(session token)
     GooglePlaces-->>PlaceSearch: 候補リスト
     User->>PlaceSearch: 店舗選択
     PlaceSearch->>GooglePlaces: Place Details(place_id)
     GooglePlaces-->>PlaceSearch: 店舗情報
-    PlaceSearch-->>PostForm: place_id + displayName
+    PlaceSearch-->>StoreProfileForm: place_id + displayName
 
-    User->>PostForm: あんしん情報入力
-    User->>PostForm: 公開/非公開選択(必須)
+    User->>StoreProfileForm: あんしん情報入力
+    User->>StoreProfileForm: 公開/非公開選択(必須)
 
     alt 公開選択
-        PostForm->>PostForm: 公開項目プレビュー表示
-        User->>PostForm: 確認
+        StoreProfileForm->>StoreProfileForm: 公開項目プレビュー表示
+        User->>StoreProfileForm: 確認
     end
 
-    User->>PostForm: 保存
-    PostForm->>ServerAction: 投稿データ送信
-    alt 店舗プロファイル投稿
-        ServerAction->>Database: store_profiles INSERT
-    else 来店ログ投稿
-        ServerAction->>Database: visit_logs INSERT
-        alt パーソナルログあり
-            ServerAction->>Database: personal_logs INSERT
-        end
-    end
-
+    User->>StoreProfileForm: 保存
+    StoreProfileForm->>ServerAction: 投稿データ送信
+    ServerAction->>Database: store_profiles INSERT
     Database-->>ServerAction: 成功
-    ServerAction-->>PostForm: 完了
+    ServerAction-->>StoreProfileForm: 完了
+```
+
+### 来店ログ投稿フロー
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant VisitLogForm
+    participant PlaceSearch
+    participant GooglePlaces
+    participant ServerAction
+    participant Database
+
+    User->>VisitLogForm: 投稿作成開始
+    User->>PlaceSearch: 店舗検索
+    PlaceSearch->>GooglePlaces: Autocomplete(session token)
+    GooglePlaces-->>PlaceSearch: 候補リスト
+    User->>PlaceSearch: 店舗選択
+    PlaceSearch->>GooglePlaces: Place Details(place_id)
+    GooglePlaces-->>PlaceSearch: 店舗情報
+    PlaceSearch-->>VisitLogForm: place_id + displayName
+
+    User->>VisitLogForm: 来店情報入力
+    User->>VisitLogForm: 公開/非公開選択(必須)
+
+    alt 公開選択
+        VisitLogForm->>VisitLogForm: 公開項目プレビュー表示
+        User->>VisitLogForm: 確認
+    end
+
+    User->>VisitLogForm: 保存
+    VisitLogForm->>ServerAction: 投稿データ送信
+    ServerAction->>Database: visit_logs INSERT
+    alt パーソナルログあり
+        ServerAction->>Database: personal_logs INSERT
+    end
+    Database-->>ServerAction: 成功
+    ServerAction-->>VisitLogForm: 完了
 ```
 
 ### 店舗詳細表示フロー
@@ -199,11 +229,11 @@ sequenceDiagram
 |-------------|---------|------------|------------|-------|
 | 1.1-1.5 | ユーザー認証（OAuth/Email） | AuthProvider, LoginPage, Middleware | SupabaseAuthService | 認証フロー |
 | 2.1-2.6 | 店舗検索・マップ表示 | MapView, PlaceMarker, SearchBar | GoogleMapsService, PlaceSearchService | - |
-| 3.1-3.7 | 店舗詳細画面 | PlaceDetailPage, AnsinInfoPanel, VisitLogList | PlaceService, PostAggregationService | 店舗詳細表示フロー |
-| 4.1-4.7 | 店舗プロファイル投稿 | ProfilePostForm, PlaceAutocomplete | PostService, PlaceSearchService | 投稿作成フロー |
-| 5.1-5.5 | 来店ログ投稿 | VisitLogForm, PlaceAutocomplete | PostService, PersonalLogService | 投稿作成フロー |
-| 6.1-6.6 | 公開・非公開設定 | VisibilitySelector, PublicPreview | PostService | 投稿作成フロー |
-| 7.1-7.7 | マイページ | MyPage, PostList, FavoriteList, WantToGoList | UserService, PostService | - |
+| 3.1-3.7 | 店舗詳細画面 | PlaceDetailPage, AnsinInfoPanel, VisitLogList | PlaceService, AggregationService | 店舗詳細表示フロー |
+| 4.1-4.7 | 店舗プロファイル投稿 | StoreProfileForm, PlaceAutocomplete | StoreProfileService, PlaceSearchService | 投稿作成フロー |
+| 5.1-5.5 | 来店ログ投稿 | VisitLogForm, PlaceAutocomplete | VisitLogService, PersonalLogService | 投稿作成フロー |
+| 6.1-6.6 | 公開・非公開設定 | VisibilitySelector, PublicPreview | StoreProfileService, VisitLogService | 投稿作成フロー |
+| 7.1-7.7 | マイページ | MyPage, StoreProfileList, VisitLogList, BookmarkList | UserService, StoreProfileService, VisitLogService | - |
 | 8.1-8.5 | プロフィール設定 | ProfileSettings, ConcernPointsSelector | UserProfileService | - |
 | 9.1-9.5 | ポイント・貢献度 | PointDisplay, BadgeList | PointService, ReactionService | - |
 | 10.1-10.6 | 非機能要件 | PlaceCache, RLS Policies | CacheService | - |
@@ -222,19 +252,20 @@ sequenceDiagram
 | MapView | Map/UI | Google Maps表示 | 2.1, 2.4-2.6 | GoogleMapsAPI (P0) | - |
 | SearchBar | Map/UI | エリア・カテゴリ検索 | 2.2, 2.3 | PlaceSearchService (P0) | - |
 | PlaceMarker | Map/UI | 店舗マーカー表示 | 2.4, 2.6 | MapView (P0) | - |
-| PlaceDetailPage | Place/UI | 店舗詳細画面 | 3.1-3.7 | PlaceService (P0), PostAggregationService (P0) | - |
-| AnsinInfoPanel | Place/UI | あんしん情報サマリー表示 | 3.2, 3.3, 3.7 | PostAggregationService (P1) | - |
-| ProfilePostForm | Post/UI | 店舗プロファイル入力フォーム | 4.1-4.7 | PostService (P0), PlaceSearchService (P0) | - |
-| VisitLogForm | Post/UI | 来店ログ入力フォーム | 5.1-5.5 | PostService (P0), PersonalLogService (P0) | - |
-| VisibilitySelector | Post/UI | 公開/非公開選択 | 6.1-6.6 | - | - |
-| PublicPreview | Post/UI | 公開項目プレビュー | 6.3, 6.5 | - | - |
-| MyPage | User/UI | マイページ | 7.1-7.7 | UserService (P0), PostService (P0) | - |
+| PlaceDetailPage | Place/UI | 店舗詳細画面 | 3.1-3.7 | PlaceService (P0), AggregationService (P0) | - |
+| AnsinInfoPanel | Place/UI | あんしん情報サマリー表示 | 3.2, 3.3, 3.7 | AggregationService (P1) | - |
+| StoreProfileForm | StoreProfile/UI | 店舗プロファイル入力フォーム | 4.1-4.7 | StoreProfileService (P0), PlaceSearchService (P0) | - |
+| VisitLogForm | VisitLog/UI | 来店ログ入力フォーム | 5.1-5.5 | VisitLogService (P0), PersonalLogService (P0) | - |
+| VisibilitySelector | Common/UI | 公開/非公開選択 | 6.1-6.6 | - | - |
+| PublicPreview | Common/UI | 公開項目プレビュー | 6.3, 6.5 | - | - |
+| MyPage | User/UI | マイページ | 7.1-7.7 | UserService (P0), StoreProfileService (P0), VisitLogService (P0) | - |
 | ProfileSettings | User/UI | プロフィール設定 | 8.1-8.5 | UserProfileService (P0) | - |
 | PlaceSearchService | Place/Service | Google Places検索 | 2.2, 4.1, 5.1 | GooglePlacesAPI (P0), PlaceCache (P1) | Service |
 | PlaceService | Place/Service | 店舗詳細取得 | 3.1, 3.6 | GooglePlacesAPI (P0), PlaceCache (P0) | Service |
-| PostService | Post/Service | 投稿CRUD | 4.1-4.7, 5.1-5.5, 6.1-6.6 | SupabaseDB (P0) | Service, API |
-| PostAggregationService | Post/Service | 投稿集計 | 3.2-3.4 | SupabaseDB (P0) | Service |
-| PersonalLogService | Post/Service | パーソナルログ管理 | 5.3, 6.6 | SupabaseDB (P0) | Service |
+| StoreProfileService | StoreProfile/Service | 店舗プロファイルCRUD | 4.1-4.7, 6.1-6.6 | SupabaseDB (P0) | Service, API |
+| VisitLogService | VisitLog/Service | 来店ログCRUD | 5.1-5.5, 6.1-6.6 | SupabaseDB (P0) | Service, API |
+| AggregationService | Aggregation/Service | 投稿集計 | 3.2-3.4 | SupabaseDB (P0) | Service |
+| PersonalLogService | VisitLog/Service | パーソナルログ管理 | 5.3, 6.6 | SupabaseDB (P0) | Service |
 | UserService | User/Service | ユーザー情報管理 | 7.3-7.6 | SupabaseDB (P0) | Service |
 | UserProfileService | User/Service | プロフィール管理 | 8.1-8.5 | SupabaseDB (P0) | Service |
 | PointService | Gamification/Service | ポイント計算・付与 | 9.1-9.5 | SupabaseDB (P0) | Service |
@@ -407,40 +438,40 @@ type PlaceError =
 
 ---
 
-### Post Domain
+### StoreProfile Domain
 
-#### PostService
+#### StoreProfileService
 
 | Field | Detail |
 |-------|--------|
-| Intent | 投稿（店舗プロファイル・来店ログ）のCRUD操作 |
-| Requirements | 4.1-4.7, 5.1-5.5, 6.1-6.6 |
+| Intent | 店舗プロファイルのCRUD操作 |
+| Requirements | 4.1-4.7, 6.1-6.6 |
 
 **Responsibilities & Constraints**
-- 投稿の作成・更新・削除
+- 店舗プロファイルの作成・更新・削除
 - 公開/非公開状態の管理
 - 入力バリデーション（店舗選択必須、1項目以上入力必須）
 
 **Dependencies**
-- Inbound: ProfilePostForm, VisitLogForm — 投稿データ受信 (P0)
+- Inbound: StoreProfileForm — 投稿データ受信 (P0)
 - Outbound: SupabaseDB — データ永続化 (P0)
-- Outbound: PersonalLogService — パーソナルログ分離保存 (P0)
 - Outbound: PointService — ポイント計算 (P1)
 
 **Contracts**: Service [x] / API [x]
 
 ##### Service Interface
 ```typescript
-interface PostService {
-  createProfilePost(data: CreateProfilePostInput): Promise<Result<Post, PostError>>;
-  createVisitLog(data: CreateVisitLogInput): Promise<Result<Post, PostError>>;
-  updatePost(postId: string, data: UpdatePostInput): Promise<Result<Post, PostError>>;
-  updateVisibility(postId: string, isPublic: boolean): Promise<Result<Post, PostError>>;
-  deletePost(postId: string): Promise<Result<void, PostError>>;
-  getMyPosts(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<Post>, PostError>>;
+interface StoreProfileService {
+  create(data: CreateStoreProfileInput): Promise<Result<StoreProfile, StoreProfileError>>;
+  update(id: string, data: UpdateStoreProfileInput): Promise<Result<StoreProfile, StoreProfileError>>;
+  updateVisibility(id: string, isPublic: boolean): Promise<Result<StoreProfile, StoreProfileError>>;
+  delete(id: string): Promise<Result<void, StoreProfileError>>;
+  getById(id: string): Promise<Result<StoreProfile, StoreProfileError>>;
+  getByUserId(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<StoreProfile>, StoreProfileError>>;
+  getByPlaceId(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<StoreProfile>, StoreProfileError>>;
 }
 
-interface CreateProfilePostInput {
+interface CreateStoreProfileInput {
   placeId: string;
   isPublic: boolean;
   toilet?: ToiletInfo;
@@ -452,30 +483,9 @@ interface CreateProfilePostInput {
   stayCondition?: StayConditionInfo;
 }
 
-interface CreateVisitLogInput {
-  placeId: string;
-  isPublic: boolean;
-  visitDate?: string;
-  dayOfWeek?: DayOfWeek;
-  timeSlot?: TimeSlot;
-  crowdedness?: Rating1To5;
-  waitTimeSeating?: WaitTimeBucket;
-  waitTimeServing?: WaitTimeBucket;
-  portionSize?: Rating1To5;
-  // パーソナルログ（常に非公開）
-  anxietyBefore?: Rating1To10;
-  anxietyAfter?: Rating1To10;
-  personalMemo?: string;
-}
-
-type Rating1To5 = 1 | 2 | 3 | 4 | 5;
-type DayOfWeek = 'MON' | 'TUE' | 'WED' | 'THU' | 'FRI' | 'SAT' | 'SUN';
-type TimeSlot = 'MORNING' | 'LUNCH' | 'AFTERNOON' | 'DINNER' | 'NIGHT';
-type WaitTimeBucket = '0' | '5' | '10' | '15' | '30' | '45' | '60' | '60+';
-
-type PostError =
+type StoreProfileError =
   | { type: 'VALIDATION_ERROR'; field: string; message: string }
-  | { type: 'NOT_FOUND'; postId: string }
+  | { type: 'NOT_FOUND'; id: string }
   | { type: 'UNAUTHORIZED'; message: string }
   | { type: 'DATABASE_ERROR'; message: string };
 ```
@@ -484,22 +494,106 @@ type PostError =
 
 | Method | Endpoint | Request | Response | Errors |
 |--------|----------|---------|----------|--------|
-| POST | /api/posts/profile | CreateProfilePostInput | Post | 400, 401, 500 |
-| POST | /api/posts/visit-log | CreateVisitLogInput | Post | 400, 401, 500 |
-| PATCH | /api/posts/:id | UpdatePostInput | Post | 400, 401, 404, 500 |
-| PATCH | /api/posts/:id/visibility | { isPublic: boolean } | Post | 400, 401, 404, 500 |
-| DELETE | /api/posts/:id | - | - | 401, 404, 500 |
-| GET | /api/posts/mine | Pagination | PaginatedResult<Post> | 401, 500 |
+| POST | /api/store-profiles | CreateStoreProfileInput | StoreProfile | 400, 401, 500 |
+| PATCH | /api/store-profiles/:id | UpdateStoreProfileInput | StoreProfile | 400, 401, 404, 500 |
+| PATCH | /api/store-profiles/:id/visibility | { isPublic: boolean } | StoreProfile | 400, 401, 404, 500 |
+| DELETE | /api/store-profiles/:id | - | - | 401, 404, 500 |
+| GET | /api/store-profiles/mine | Pagination | PaginatedResult<StoreProfile> | 401, 500 |
+| GET | /api/store-profiles/place/:placeId | Pagination | PaginatedResult<StoreProfile> | 500 |
 
 **Implementation Notes**
 - Server Actionsとして実装（API Routesより型安全）
 - バリデーション: placeId必須 + 少なくとも1項目入力
 - 公開選択は必須（未選択での保存不可）
-- 公開時は共有可能項目のみをpublic_postsビューで公開
 
 ---
 
-#### PostAggregationService
+### VisitLog Domain
+
+#### VisitLogService
+
+| Field | Detail |
+|-------|--------|
+| Intent | 来店ログのCRUD操作 |
+| Requirements | 5.1-5.5, 6.1-6.6 |
+
+**Responsibilities & Constraints**
+- 来店ログの作成・更新・削除
+- 公開/非公開状態の管理
+- パーソナルログの連携保存
+- 入力バリデーション（店舗選択必須、1項目以上入力必須）
+
+**Dependencies**
+- Inbound: VisitLogForm — 投稿データ受信 (P0)
+- Outbound: SupabaseDB — データ永続化 (P0)
+- Outbound: PersonalLogService — パーソナルログ分離保存 (P0)
+- Outbound: PointService — ポイント計算 (P1)
+
+**Contracts**: Service [x] / API [x]
+
+##### Service Interface
+```typescript
+interface VisitLogService {
+  create(data: CreateVisitLogInput): Promise<Result<VisitLog, VisitLogError>>;
+  update(id: string, data: UpdateVisitLogInput): Promise<Result<VisitLog, VisitLogError>>;
+  updateVisibility(id: string, isPublic: boolean): Promise<Result<VisitLog, VisitLogError>>;
+  delete(id: string): Promise<Result<void, VisitLogError>>;
+  getById(id: string): Promise<Result<VisitLog, VisitLogError>>;
+  getByUserId(userId: string, pagination: Pagination): Promise<Result<PaginatedResult<VisitLog>, VisitLogError>>;
+  getByPlaceId(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<VisitLog>, VisitLogError>>;
+}
+
+interface CreateVisitLogInput {
+  placeId: string;
+  isPublic: boolean;
+  visitDate?: string;
+  dayOfWeek?: DayOfWeek;
+  timeSlot?: TimeSlot;
+  crowdedness?: Rating1To5;
+  waitTimeSeating?: WaitTimeMinutes;
+  waitTimeServing?: WaitTimeMinutes;
+  portionSize?: Rating1To5;
+  // パーソナルログ（常に非公開）
+  anxietyBefore?: Rating1To10;
+  anxietyAfter?: Rating1To10;
+  personalMemo?: string;
+}
+
+type Rating1To5 = 1 | 2 | 3 | 4 | 5;
+type Rating1To10 = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+type DayOfWeek = 'MON' | 'TUE' | 'WED' | 'THU' | 'FRI' | 'SAT' | 'SUN';
+type TimeSlot = 'MORNING' | 'LUNCH' | 'AFTERNOON' | 'DINNER' | 'NIGHT';
+type WaitTimeMinutes = '0' | '5' | '10' | '15' | '30' | '45' | '60' | '60+';
+
+type VisitLogError =
+  | { type: 'VALIDATION_ERROR'; field: string; message: string }
+  | { type: 'NOT_FOUND'; id: string }
+  | { type: 'UNAUTHORIZED'; message: string }
+  | { type: 'DATABASE_ERROR'; message: string };
+```
+
+##### API Contract
+
+| Method | Endpoint | Request | Response | Errors |
+|--------|----------|---------|----------|--------|
+| POST | /api/visit-logs | CreateVisitLogInput | VisitLog | 400, 401, 500 |
+| PATCH | /api/visit-logs/:id | UpdateVisitLogInput | VisitLog | 400, 401, 404, 500 |
+| PATCH | /api/visit-logs/:id/visibility | { isPublic: boolean } | VisitLog | 400, 401, 404, 500 |
+| DELETE | /api/visit-logs/:id | - | - | 401, 404, 500 |
+| GET | /api/visit-logs/mine | Pagination | PaginatedResult<VisitLog> | 401, 500 |
+| GET | /api/visit-logs/place/:placeId | Pagination | PaginatedResult<VisitLog> | 500 |
+
+**Implementation Notes**
+- Server Actionsとして実装（API Routesより型安全）
+- バリデーション: placeId必須 + 少なくとも1項目入力
+- 公開選択は必須（未選択での保存不可）
+- パーソナルログ項目がある場合はPersonalLogServiceに連携保存
+
+---
+
+### Aggregation Domain
+
+#### AggregationService
 
 | Field | Detail |
 |-------|--------|
@@ -507,7 +601,7 @@ type PostError =
 | Requirements | 3.2, 3.3, 3.4 |
 
 **Responsibilities & Constraints**
-- 複数投稿からの平均値・件数・分布計算
+- 店舗プロファイル・来店ログからの平均値・件数・分布計算
 - 時間帯別・曜日別の混雑傾向集計
 - 公開投稿のみを対象とした集計
 
@@ -519,7 +613,7 @@ type PostError =
 
 ##### Service Interface
 ```typescript
-interface PostAggregationService {
+interface AggregationService {
   getPlaceAnsinSummary(placeId: string): Promise<Result<AnsinSummary, AggregationError>>;
   getCrowdednessTrend(placeId: string): Promise<Result<CrowdednessTrend, AggregationError>>;
   getVisitLogs(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<PublicVisitLog>, AggregationError>>;
@@ -527,7 +621,8 @@ interface PostAggregationService {
 
 interface AnsinSummary {
   placeId: string;
-  postCount: number;
+  storeProfileCount: number;
+  visitLogCount: number;
   toilet?: {
     hasToilet: TriStateCount;
     accessibility: RatingDistribution;
@@ -586,7 +681,7 @@ interface CrowdednessTrend {
 - 暗号化検討（Vault使用）
 
 **Dependencies**
-- Inbound: PostService — パーソナルログデータ受信 (P0)
+- Inbound: VisitLogService — パーソナルログデータ受信 (P0)
 - Outbound: SupabaseDB — データ永続化 (P0)
 
 **Contracts**: Service [x]
@@ -594,9 +689,9 @@ interface CrowdednessTrend {
 ##### Service Interface
 ```typescript
 interface PersonalLogService {
-  createPersonalLog(postId: string, data: PersonalLogInput): Promise<Result<PersonalLog, PersonalLogError>>;
-  getPersonalLog(postId: string): Promise<Result<PersonalLog | null, PersonalLogError>>;
-  updatePersonalLog(postId: string, data: PersonalLogInput): Promise<Result<PersonalLog, PersonalLogError>>;
+  createPersonalLog(visitLogId: string, data: PersonalLogInput): Promise<Result<PersonalLog, PersonalLogError>>;
+  getPersonalLog(visitLogId: string): Promise<Result<PersonalLog | null, PersonalLogError>>;
+  updatePersonalLog(visitLogId: string, data: PersonalLogInput): Promise<Result<PersonalLog, PersonalLogError>>;
 }
 
 interface PersonalLogInput {
@@ -608,7 +703,7 @@ interface PersonalLogInput {
 
 interface PersonalLog {
   id: string;
-  postId: string;
+  visitLogId: string;
   userId: string;
   anxietyBefore: Rating1To5 | null;
   anxietyAfter: Rating1To5 | null;
@@ -743,15 +838,17 @@ interface UserAttributes {
 - 公開/非公開に関わらず基本ポイント付与
 
 **Dependencies**
-- Inbound: PostService — 投稿データ受信 (P0)
+- Inbound: StoreProfileService, VisitLogService — 投稿データ受信 (P0)
 - Outbound: SupabaseDB — ポイント保存 (P0)
 
 **Contracts**: Service [x]
 
 ##### Service Interface
 ```typescript
+type Contribution = StoreProfile | VisitLog;
+
 interface PointService {
-  calculateAndAwardPoints(userId: string, postData: Post): Promise<Result<PointAward, PointError>>;
+  calculateAndAwardPoints(userId: string, contribution: Contribution): Promise<Result<PointAward, PointError>>;
   getUserPoints(userId: string): Promise<Result<number, PointError>>;
   getUserBadges(userId: string): Promise<Result<Badge[], PointError>>;
 }
@@ -1261,8 +1358,9 @@ CREATE POLICY "Users can delete own reaction" ON reactions
 ## Testing Strategy
 
 ### Unit Tests
-- PostService: 投稿作成バリデーション、公開/非公開ロジック
-- PostAggregationService: 平均値・分布計算ロジック
+- StoreProfileService: 店舗プロファイル作成バリデーション、公開/非公開ロジック
+- VisitLogService: 来店ログ作成バリデーション、公開/非公開ロジック
+- AggregationService: 平均値・分布計算ロジック
 - PointService: ポイント計算ロジック
 - PlaceCache: キャッシュヒット/ミス動作
 

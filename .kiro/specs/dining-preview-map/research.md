@@ -140,10 +140,10 @@
   1. 単一テーブルにvisibilityカラム — RLS複雑化、誤公開リスク
   2. 投稿テーブルと非公開ログテーブルを分離 — 明確な分離、RLS単純化
   3. JSONカラムで公開/非公開を混在 — 柔軟だが型安全性低下
-- **Selected Approach**: テーブル分離（posts + personal_logs）
+- **Selected Approach**: テーブル分離（store_profiles + visit_logs + personal_logs）
 - **Rationale**:
   - personal_logsテーブルはRLSで完全分離、APIからも取得不可（自分以外）
-  - postsテーブルのis_publicフラグで公開制御
+  - store_profiles/visit_logsテーブルのis_publicフラグで公開制御
   - 公開時は共有可能項目のみコピー/参照
 - **Trade-offs**: テーブル増加による複雑性 vs 安全性・明確性
 - **Follow-up**: 公開切替時のデータ整合性保証の実装
