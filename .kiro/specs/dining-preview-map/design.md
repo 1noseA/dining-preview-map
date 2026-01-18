@@ -784,14 +784,16 @@ interface FollowCounts {
 ```typescript
 interface UserProfileService {
   getProfile(userId: string): Promise<Result<UserProfile, ProfileError>>;
-  getPublicProfile(userId: string): Promise<Result<PublicUserProfile, ProfileError>>;
+  getPublicProfile(userId: string): Promise<Result<PublicUserProfile | null, ProfileError>>;
   updateDisplayName(userId: string, displayName: string): Promise<Result<UserProfile, ProfileError>>;
   updateAvatar(userId: string, avatarUrl: string): Promise<Result<UserProfile, ProfileError>>;
+  updateAccountVisibility(userId: string, visibility: AccountVisibility): Promise<Result<UserProfile, ProfileError>>;
   updateConcernPoints(userId: string, points: ConcernPoint[]): Promise<Result<UserProfile, ProfileError>>;
   updateAttributes(userId: string, attrs: UserAttributes): Promise<Result<UserProfile, ProfileError>>;
 }
 
 // 他ユーザーの公開プロフィール（MVP: 表示名とアバターのみ）
+// アカウント非公開の場合はnullが返る
 interface PublicUserProfile {
   userId: string;
   displayName: string | null;
@@ -802,12 +804,15 @@ interface UserProfile {
   userId: string;
   displayName: string | null;
   avatarUrl: string | null;
+  accountVisibility: AccountVisibility;
   points: number;
   concernPoints: ConcernPoint[];
   attributes: UserAttributes;
   createdAt: string;
   updatedAt: string;
 }
+
+type AccountVisibility = 'PUBLIC' | 'PRIVATE';
 
 type ConcernPoint = 'TOILET' | 'NOISE' | 'CROWDEDNESS' | 'STAFF_INTERACTION' | 'PORTION_SIZE' | 'ORDERING' | 'PAYMENT';
 
@@ -822,7 +827,8 @@ interface UserAttributes {
 ```
 
 **Implementation Notes**
-- `getPublicProfile()`は内部で`get_public_user_profile()`関数を呼び出す
+- `getPublicProfile()`は内部で`get_public_user_profile()`関数を呼び出す（アカウント非公開時はnull）
+- `accountVisibility: 'PRIVATE'`の場合、公開投稿も他ユーザーには表示されない
 - アバター画像はSupabase Storage（将来実装）またはGoogle OAuthのプロフィール画像URLを保存
 
 ---
@@ -949,6 +955,7 @@ erDiagram
         uuid user_id FK
         string display_name
         string avatar_url
+        string account_visibility "public/private"
         int points
         jsonb concern_points
         string person_type
@@ -1000,7 +1007,7 @@ erDiagram
         string wait_time_seating
         string wait_time_serving
         int portion_size
-        text public_memo
+        text memo
     }
 
     PersonalLog {
@@ -1049,8 +1056,9 @@ erDiagram
 
 **Structure Definition**:
 - `users`: Supabase Auth管理（auth.users）
-- `user_profiles`: 1:1でusersに紐づく。表示名、アバター、累計ポイント、属性（項目ごとに公開/非公開設定）。RLSで自分のみアクセス可
-- `get_public_user_profile()`: 他ユーザーの公開プロフィール取得用SECURITY DEFINER関数。display_name, avatar_urlのみ返却（MVP）
+- `user_profiles`: 1:1でusersに紐づく。表示名、アバター、アカウント公開設定、累計ポイント、属性。RLSで自分のみアクセス可
+- `is_visible_to_public()`: 投稿の公開可視性判定関数（is_public AND account_visibility を1箇所で判定）
+- `get_public_user_profile()`: 他ユーザーの公開プロフィール取得用SECURITY DEFINER関数（アカウント非公開時はnull）
 - `store_profiles`: 店舗プロファイル（変わりにくい情報）
 - `visit_logs`: 来店ログ（その日で変わる情報）
 - `personal_logs`: パーソナルログ（visit_logsに紐づく、RLS分離）
@@ -1059,10 +1067,15 @@ erDiagram
 - `badges`: バッジ（ゲーミフィケーション）
 - `reactions`: ありがとうリアクション（store_profiles/visit_logs両方対応）
 
+**可視性ルール（1箇所集約）**:
+- 投稿が他ユーザーに見える条件: `is_public = true AND account_visibility = 'public'`
+- この判定は`is_visible_to_public()`関数に集約 → ルール変更時の修正が1箇所で済む
+- 集計クエリも同じ関数を使用することで一貫性を保証
+
 **セキュリティ方針**:
 - すべてのテーブルアクセスはログイン必須（`TO authenticated`）
 - 匿名ユーザー（`anon`ロール）はデータアクセス不可
-- 他ユーザーの公開プロフィールはSECURITY DEFINER関数経由で必要最小限のカラムのみ取得可能
+- 他ユーザーの公開プロフィール/投稿はSECURITY DEFINER関数または`is_visible_to_public()`で判定
 
 **Consistency & Integrity**:
 - store_profiles.user_id, visit_logs.user_id → auth.users.id（外部キー）
@@ -1081,6 +1094,8 @@ CREATE TABLE user_profiles (
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE UNIQUE NOT NULL,         -- ユーザーID
   display_name TEXT,                                                                -- 表示名
   avatar_url TEXT,                                                                  -- アバター画像URL
+  account_visibility TEXT NOT NULL DEFAULT 'public'                                 -- アカウント公開設定
+    CHECK (account_visibility IN ('public', 'private')),
   points INTEGER DEFAULT 0,                                                         -- 累計ポイント
   concern_points JSONB DEFAULT '[]'::jsonb,                                         -- 気にするポイント（複数選択）
   person_type TEXT CHECK (person_type IN ('affected', 'not_affected', 'no_answer')),-- 当事者区分
@@ -1252,6 +1267,34 @@ ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE badges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reactions ENABLE ROW LEVEL SECURITY;
 
+-- ============================================================
+-- 可視性判定関数（公開判定ロジックを1箇所に集約）
+-- ============================================================
+
+-- 投稿の公開可視性判定（store_profiles, visit_logs共通）
+-- 条件: is_public = true AND アカウント公開設定 = 'public'
+CREATE OR REPLACE FUNCTION is_visible_to_public(
+  post_user_id UUID,
+  post_is_public BOOLEAN
+)
+RETURNS BOOLEAN
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+AS $$
+  SELECT
+    post_is_public = true
+    AND EXISTS (
+      SELECT 1 FROM user_profiles
+      WHERE user_id = post_user_id
+      AND account_visibility = 'public'
+    )
+$$;
+
+-- ============================================================
+-- user_profiles
+-- ============================================================
+
 -- user_profiles: 自分のみ（RLSで行レベル制御、他ユーザーの公開情報は関数経由で取得）
 CREATE POLICY "Users can view own profile" ON user_profiles
   FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
@@ -1262,6 +1305,7 @@ CREATE POLICY "Users can insert own profile" ON user_profiles
 
 -- 公開プロフィール取得用SECURITY DEFINER関数（MVP: display_name, avatar_urlのみ）
 -- RLSをバイパスして必要最小限のカラムのみ返却
+-- アカウント非公開の場合はNULLを返す
 CREATE OR REPLACE FUNCTION get_public_user_profile(target_user_id UUID)
 RETURNS TABLE (
   user_id UUID,
@@ -1283,15 +1327,25 @@ BEGIN
     up.display_name,
     up.avatar_url
   FROM user_profiles up
-  WHERE up.user_id = target_user_id;
+  WHERE up.user_id = target_user_id
+    AND up.account_visibility = 'public';  -- アカウント公開時のみ返却
 END;
 $$;
 
--- store_profiles: 認証ユーザーのみ（自分は全て、他者は公開のみ）
+-- ============================================================
+-- store_profiles（可視性判定関数を使用）
+-- ============================================================
+
+-- 本人: 全件閲覧可能
 CREATE POLICY "Users can view own store profiles" ON store_profiles
   FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
+
+-- 他人: is_visible_to_public関数で判定（is_public AND account_visibility）
 CREATE POLICY "Users can view public store profiles" ON store_profiles
-  FOR SELECT TO authenticated USING (is_public = true);
+  FOR SELECT TO authenticated USING (
+    is_visible_to_public(user_id, is_public)
+  );
+
 CREATE POLICY "Users can insert own store profiles" ON store_profiles
   FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can update own store profiles" ON store_profiles
@@ -1299,11 +1353,20 @@ CREATE POLICY "Users can update own store profiles" ON store_profiles
 CREATE POLICY "Users can delete own store profiles" ON store_profiles
   FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 
--- visit_logs: 認証ユーザーのみ（自分は全て、他者は公開のみ）
+-- ============================================================
+-- visit_logs（可視性判定関数を使用）
+-- ============================================================
+
+-- 本人: 全件閲覧可能
 CREATE POLICY "Users can view own visit logs" ON visit_logs
   FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
+
+-- 他人: is_visible_to_public関数で判定（is_public AND account_visibility）
 CREATE POLICY "Users can view public visit logs" ON visit_logs
-  FOR SELECT TO authenticated USING (is_public = true);
+  FOR SELECT TO authenticated USING (
+    is_visible_to_public(user_id, is_public)
+  );
+
 CREATE POLICY "Users can insert own visit logs" ON visit_logs
   FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
 CREATE POLICY "Users can update own visit logs" ON visit_logs
