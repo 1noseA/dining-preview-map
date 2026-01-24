@@ -23,7 +23,7 @@
 ### MVP Scope
 
 **MVP対象（必須）**:
-- store_profiles / visit_logs / personal_logs（分離）
+- posts（投稿親テーブル）/ store_profiles / visit_logs / personal_logs（分離）
 - 公開/非公開のプレビュー
 - PlaceCache（費用と速度に直結）
 - マップ表示 + 店舗検索
@@ -42,7 +42,8 @@
 **設計から除外（将来検討）**:
 | 機能 | 理由 | 備考 |
 |------|------|------|
-| reactions（ありがとうリアクション） | ゲーミフィケーション過多、RLS複雑化 | 要件9.4参照。将来実装時はテーブル分離方式を推奨 |
+| reactions（ありがとうリアクション） | ゲーミフィケーション過多、RLS複雑化 | 要件9.4参照。将来実装時は`posts`テーブル経由で統一的に実装 |
+| 投稿保存（ブックマーク）機能 | MVPスコープ外 | 他ユーザーの公開投稿を保存する機能。`saved_posts`テーブルで`post_id`を参照 |
 
 **MVP判断基準**: 「90秒デモで価値が伝わるか」「店に行ける材料の共有がコアか」
 
@@ -568,10 +569,13 @@ async function getStoreProfileById(id: string): Promise<Result<StoreProfile, Sto
 async function getMyStoreProfiles(pagination: Pagination): Promise<Result<PaginatedResult<StoreProfile>, StoreProfileError>>;
 async function getStoreProfilesByPlaceId(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<StoreProfile>, StoreProfileError>>;
 
+// 入力データ（共通属性はpostsテーブルに保存される）
 interface CreateStoreProfileInput {
+  // 共通属性（postsテーブル）
   placeId: string;
   placeDisplayName: string;  // ユーザーが選択した店名（スナップショット）
   isPublic: boolean;
+  // 型固有属性（store_profilesテーブル）
   toilet?: ToiletInfo;
   space?: SpaceInfo;
   takeout?: TakeoutInfo;
@@ -579,6 +583,21 @@ interface CreateStoreProfileInput {
   payment?: PaymentInfo;
   reservation?: ReservationInfo;
   stayCondition?: StayConditionInfo;
+}
+
+// 返却データ（postsとstore_profilesをJOIN）
+interface StoreProfile {
+  id: string;           // store_profiles.id
+  postId: string;       // posts.id（親テーブルID）
+  userId: string;       // posts.user_id
+  placeId: string;      // posts.place_id
+  placeDisplayName: string;
+  isPublic: boolean;
+  toilet?: ToiletInfo;
+  space?: SpaceInfo;
+  // ... 他の型固有属性
+  createdAt: string;    // posts.created_at
+  updatedAt: string;    // posts.updated_at
 }
 
 type StoreProfileError =
@@ -593,6 +612,7 @@ type StoreProfileError =
 - クライアントから直接呼び出し、型安全
 - バリデーション: placeId必須 + 少なくとも1項目入力
 - 公開選択は必須（未選択での保存不可）
+- **トランザクション**: `createStoreProfile`は`posts`と`store_profiles`への挿入を1トランザクションで実行
 
 **アカウント非公開時のフォーム動作**
 - アカウントが非公開（`accountVisibility: 'PRIVATE'`）の場合:
@@ -639,9 +659,33 @@ async function getVisitLogById(id: string): Promise<Result<VisitLog, VisitLogErr
 async function getMyVisitLogs(pagination: Pagination): Promise<Result<PaginatedResult<VisitLog>, VisitLogError>>;
 async function getVisitLogsByPlaceId(placeId: string, pagination: Pagination): Promise<Result<PaginatedResult<VisitLog>, VisitLogError>>;
 
+// 入力データ（共通属性はpostsテーブルに保存される）
 interface CreateVisitLogInput {
+  // 共通属性（postsテーブル）
   placeId: string;
   placeDisplayName: string;  // ユーザーが選択した店名（スナップショット）
+  isPublic: boolean;
+  // 型固有属性（visit_logsテーブル）
+  visitDate?: string;
+  dayOfWeek?: DayOfWeek;
+  timeSlot?: TimeSlot;
+  crowdedness?: Rating1To5;
+  waitTimeSeating?: WaitTimeMinutes;
+  waitTimeServing?: WaitTimeMinutes;
+  portionSize?: Rating1To5;
+  // パーソナルログ（常に非公開、personal_logsテーブル）
+  anxietyBefore?: Rating1To10;
+  anxietyAfter?: Rating1To10;
+  personalMemo?: string;
+}
+
+// 返却データ（postsとvisit_logsをJOIN）
+interface VisitLog {
+  id: string;           // visit_logs.id
+  postId: string;       // posts.id（親テーブルID）
+  userId: string;       // posts.user_id
+  placeId: string;      // posts.place_id
+  placeDisplayName: string;
   isPublic: boolean;
   visitDate?: string;
   dayOfWeek?: DayOfWeek;
@@ -650,10 +694,8 @@ interface CreateVisitLogInput {
   waitTimeSeating?: WaitTimeMinutes;
   waitTimeServing?: WaitTimeMinutes;
   portionSize?: Rating1To5;
-  // パーソナルログ（常に非公開）
-  anxietyBefore?: Rating1To10;
-  anxietyAfter?: Rating1To10;
-  personalMemo?: string;
+  createdAt: string;    // posts.created_at
+  updatedAt: string;    // posts.updated_at
 }
 
 type Rating1To5 = 1 | 2 | 3 | 4 | 5;
@@ -675,6 +717,7 @@ type VisitLogError =
 - バリデーション: placeId必須 + 少なくとも1項目入力
 - 公開選択は必須（未選択での保存不可）
 - パーソナルログ項目がある場合はPersonalLogServiceに連携保存
+- **トランザクション**: `createVisitLog`は`posts`、`visit_logs`、`personal_logs`への挿入を1トランザクションで実行
 
 **アカウント非公開時のフォーム動作**
 - アカウントが非公開（`accountVisibility: 'PRIVATE'`）の場合:
@@ -1045,11 +1088,14 @@ interface PlaceCache {
 > **Note**: `place_id`はGoogle Places APIの外部参照ID。店舗詳細情報（住所、営業時間等）はDBに永続保存せず、表示時にAPIから取得しPlaceCacheでキャッシュする。
 >
 > **店名のスナップショット**: `place_display_name`はユーザーが店舗を選択した時点の店名を保存。マイページの投稿一覧等ではAPI呼び出しなしで店名を表示可能。店舗詳細ページでは最新情報をAPIから取得する。
+>
+> **親テーブル設計**: `posts`テーブルは公開可能投稿（store_profiles, visit_logs）の共通属性を持つ親テーブル。将来的な投稿保存・リアクション機能を統一的に扱うための拡張ポイント。
 
 ```mermaid
 erDiagram
-    User ||--o{ StoreProfile : creates
-    User ||--o{ VisitLog : creates
+    User ||--o{ Post : creates
+    Post ||--o| StoreProfile : "has (post_type=store_profile)"
+    Post ||--o| VisitLog : "has (post_type=visit_log)"
     User ||--o{ PersonalLog : owns
     User ||--o{ UserBookmark : has
     User ||--|| UserProfile : has
@@ -1080,12 +1126,20 @@ erDiagram
         boolean is_age_public
     }
 
-    StoreProfile {
+    Post {
         uuid id PK
         uuid user_id FK
+        string post_type "store_profile/visit_log"
         string place_id "Google Places API"
         string place_display_name "選択時スナップショット"
         boolean is_public
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    StoreProfile {
+        uuid id PK
+        uuid post_id FK "親テーブル参照"
         string toilet_existence
         string toilet_location
         int toilet_accessibility
@@ -1110,10 +1164,7 @@ erDiagram
 
     VisitLog {
         uuid id PK
-        uuid user_id FK
-        string place_id "Google Places API"
-        string place_display_name "選択時スナップショット"
-        boolean is_public
+        uuid post_id FK "親テーブル参照"
         date visit_date
         string day_of_week
         string time_slot
@@ -1164,12 +1215,19 @@ erDiagram
 - `user_profiles`: 1:1でusersに紐づく。表示名、アバター、アカウント公開設定、累計ポイント、属性。RLSで自分のみアクセス可
 - `is_visible_to_public()`: 投稿の公開可視性判定関数（is_public AND account_visibility を1箇所で判定）
 - `get_public_user_profile()`: 他ユーザーの公開プロフィール取得用SECURITY DEFINER関数（アカウント非公開時はnull）
-- `store_profiles`: 店舗プロファイル（変わりにくい情報）
-- `visit_logs`: 来店ログ（その日で変わる情報）
+- `posts`: **公開可能投稿の親テーブル**。共通属性（user_id, post_type, place_id, is_public等）を持つ。将来的な投稿保存・リアクション機能の拡張ポイント
+- `store_profiles`: 店舗プロファイル（変わりにくい情報）。posts.id（post_type='store_profile'）を外部キーとして参照
+- `visit_logs`: 来店ログ（その日で変わる情報）。posts.id（post_type='visit_log'）を外部キーとして参照
 - `personal_logs`: パーソナルログ（visit_logsに紐づく、RLS分離）
 - `user_bookmarks`: お気に入り/行きたいを統合（bookmark_typeで区別）
 - `follows`: ユーザー間フォロー関係
 - `badges`: バッジ（ゲーミフィケーション）
+
+**親テーブル設計の利点**:
+- 投稿保存（ブックマーク）機能: `saved_posts(user_id, post_id)`で統一的に実装可能
+- リアクション機能: `post_reactions(user_id, post_id, reaction_type)`で統一的に実装可能
+- 投稿横断検索: `posts`テーブルでplace_id検索すれば両タイプの投稿を効率的に取得
+- RLSポリシー: 共通属性に対するポリシーを`posts`テーブルに集約、子テーブルは型固有データのみ管理
 
 **可視性ルール（1箇所集約）**:
 - 投稿が他ユーザーに見える条件: `is_public = true AND account_visibility = 'public'`
@@ -1213,13 +1271,34 @@ CREATE TABLE user_profiles (
   updated_at TIMESTAMPTZ DEFAULT now()                                              -- 更新日時
 );
 
--- 店舗プロファイル (store_profiles) - 変わりにくい情報
-CREATE TABLE store_profiles (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- 店舗プロファイルID
+-- ============================================================
+-- 投稿親テーブル (posts) - 公開可能投稿の共通属性
+-- ============================================================
+-- 将来的な拡張ポイント:
+--   - saved_posts(user_id, post_id) で投稿保存（ブックマーク）機能
+--   - post_reactions(user_id, post_id, reaction_type) でリアクション機能
+-- ============================================================
+CREATE TABLE posts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- 投稿ID
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- 投稿者ユーザーID
+  post_type TEXT NOT NULL CHECK (post_type IN ('store_profile', 'visit_log')),      -- 投稿種別
   place_id TEXT NOT NULL,                                                           -- Google Place ID
   place_display_name TEXT NOT NULL,                                                 -- 店名（選択時スナップショット）
   is_public BOOLEAN NOT NULL,                                                       -- 公開フラグ
+  created_at TIMESTAMPTZ DEFAULT now(),                                             -- 作成日時
+  updated_at TIMESTAMPTZ DEFAULT now()                                              -- 更新日時
+);
+
+CREATE INDEX idx_posts_user_id ON posts(user_id);
+CREATE INDEX idx_posts_place_id ON posts(place_id);
+CREATE INDEX idx_posts_post_type ON posts(post_type);
+CREATE INDEX idx_posts_is_public ON posts(is_public) WHERE is_public = true;
+
+-- 店舗プロファイル (store_profiles) - 変わりにくい情報
+-- posts(post_type='store_profile')の子テーブル
+CREATE TABLE store_profiles (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- 店舗プロファイルID
+  post_id UUID REFERENCES posts(id) ON DELETE CASCADE UNIQUE NOT NULL,              -- 親テーブル参照
   -- トイレ
   toilet_existence TEXT CHECK (toilet_existence IN ('yes', 'no', 'unknown')),       -- 店内トイレ有無
   toilet_location TEXT,                                                             -- トイレの場所
@@ -1248,23 +1327,16 @@ CREATE TABLE store_profiles (
   -- 滞在条件
   time_limit TEXT CHECK (time_limit IN ('none', 'limited', 'unknown')),             -- 時間制限有無
   time_limit_duration TEXT,                                                         -- 制限時間
-  stay_notes TEXT,                                                                  -- 滞在条件の補足
-  -- タイムスタンプ
-  created_at TIMESTAMPTZ DEFAULT now(),                                             -- 作成日時
-  updated_at TIMESTAMPTZ DEFAULT now()                                              -- 更新日時
+  stay_notes TEXT                                                                   -- 滞在条件の補足
 );
 
-CREATE INDEX idx_store_profiles_place_id ON store_profiles(place_id);
-CREATE INDEX idx_store_profiles_user_id ON store_profiles(user_id);
-CREATE INDEX idx_store_profiles_is_public ON store_profiles(is_public) WHERE is_public = true;
+CREATE INDEX idx_store_profiles_post_id ON store_profiles(post_id);
 
 -- 来店ログ (visit_logs) - その日で変わる情報
+-- posts(post_type='visit_log')の子テーブル
 CREATE TABLE visit_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- 来店ログID
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- 投稿者ユーザーID
-  place_id TEXT NOT NULL,                                                           -- Google Place ID
-  place_display_name TEXT NOT NULL,                                                 -- 店名（選択時スナップショット）
-  is_public BOOLEAN NOT NULL,                                                       -- 公開フラグ
+  post_id UUID REFERENCES posts(id) ON DELETE CASCADE UNIQUE NOT NULL,              -- 親テーブル参照
   -- 日時
   visit_date DATE,                                                                  -- 来店日
   day_of_week TEXT CHECK (day_of_week IN ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')), -- 曜日
@@ -1276,21 +1348,17 @@ CREATE TABLE visit_logs (
   -- 食事量
   portion_size SMALLINT CHECK (portion_size BETWEEN 1 AND 5),                       -- 食事量（1:少ない〜5:多い）
   -- メモ
-  memo TEXT,                                                                        -- メモ
-  -- タイムスタンプ
-  created_at TIMESTAMPTZ DEFAULT now(),                                             -- 作成日時
-  updated_at TIMESTAMPTZ DEFAULT now()                                              -- 更新日時
+  memo TEXT                                                                         -- メモ
 );
 
-CREATE INDEX idx_visit_logs_place_id ON visit_logs(place_id);
-CREATE INDEX idx_visit_logs_user_id ON visit_logs(user_id);
-CREATE INDEX idx_visit_logs_is_public ON visit_logs(is_public) WHERE is_public = true;
+CREATE INDEX idx_visit_logs_post_id ON visit_logs(post_id);
 
 -- パーソナルログ (personal_logs) - 完全分離・常に非公開
+-- visit_logsの子テーブル（1:0..1の関係）
 CREATE TABLE personal_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                    -- パーソナルログID
   visit_log_id UUID REFERENCES visit_logs(id) ON DELETE CASCADE UNIQUE NOT NULL,    -- 来店ログID
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- ユーザーID
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,                -- ユーザーID（RLS用）
   anxiety_before SMALLINT CHECK (anxiety_before BETWEEN 1 AND 10),                  -- 不安度Before（1:低い〜10:高い）
   anxiety_after SMALLINT CHECK (anxiety_after BETWEEN 1 AND 10),                    -- 不安度After（1:低い〜10:高い）
   personal_memo TEXT,                                                               -- 個人メモ
@@ -1300,6 +1368,7 @@ CREATE TABLE personal_logs (
 );
 
 CREATE INDEX idx_personal_logs_user_id ON personal_logs(user_id);
+CREATE INDEX idx_personal_logs_visit_log_id ON personal_logs(visit_log_id);
 
 -- ユーザーブックマーク (user_bookmarks) - お気に入り/行きたい統合
 CREATE TABLE user_bookmarks (
@@ -1368,6 +1437,7 @@ CREATE TRIGGER trg_personal_logs_updated_at
 
 -- RLSポリシー
 ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE posts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE store_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE visit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE personal_logs ENABLE ROW LEVEL SECURITY;
@@ -1446,46 +1516,116 @@ END;
 $$;
 
 -- ============================================================
--- store_profiles（可視性判定関数を使用）
+-- posts（投稿親テーブル - 可視性判定関数を使用）
 -- ============================================================
 
 -- 本人: 全件閲覧可能
-CREATE POLICY "Users can view own store profiles" ON store_profiles
+CREATE POLICY "Users can view own posts" ON posts
   FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
 
 -- 他人: is_visible_to_public関数で判定（is_public AND account_visibility）
-CREATE POLICY "Users can view public store profiles" ON store_profiles
+CREATE POLICY "Users can view public posts" ON posts
   FOR SELECT TO authenticated USING (
     is_visible_to_public(user_id, is_public)
+  );
+
+CREATE POLICY "Users can insert own posts" ON posts
+  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can update own posts" ON posts
+  FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id);
+CREATE POLICY "Users can delete own posts" ON posts
+  FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
+
+-- ============================================================
+-- store_profiles（posts経由でRLS判定）
+-- ============================================================
+
+-- store_profilesはposts.idを参照するため、postsのRLSで制御される
+-- store_profiles自体は型固有データのみを持つ
+CREATE POLICY "Users can view store profiles via posts" ON store_profiles
+  FOR SELECT TO authenticated USING (
+    EXISTS (
+      SELECT 1 FROM posts
+      WHERE posts.id = store_profiles.post_id
+        AND (
+          (SELECT auth.uid()) = posts.user_id
+          OR is_visible_to_public(posts.user_id, posts.is_public)
+        )
+    )
   );
 
 CREATE POLICY "Users can insert own store profiles" ON store_profiles
-  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
+  FOR INSERT TO authenticated WITH CHECK (
+    EXISTS (
+      SELECT 1 FROM posts
+      WHERE posts.id = store_profiles.post_id
+        AND (SELECT auth.uid()) = posts.user_id
+        AND posts.post_type = 'store_profile'
+    )
+  );
+
 CREATE POLICY "Users can update own store profiles" ON store_profiles
-  FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id);
+  FOR UPDATE TO authenticated USING (
+    EXISTS (
+      SELECT 1 FROM posts
+      WHERE posts.id = store_profiles.post_id
+        AND (SELECT auth.uid()) = posts.user_id
+    )
+  );
+
 CREATE POLICY "Users can delete own store profiles" ON store_profiles
-  FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
+  FOR DELETE TO authenticated USING (
+    EXISTS (
+      SELECT 1 FROM posts
+      WHERE posts.id = store_profiles.post_id
+        AND (SELECT auth.uid()) = posts.user_id
+    )
+  );
 
 -- ============================================================
--- visit_logs（可視性判定関数を使用）
+-- visit_logs（posts経由でRLS判定）
 -- ============================================================
 
--- 本人: 全件閲覧可能
-CREATE POLICY "Users can view own visit logs" ON visit_logs
-  FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
-
--- 他人: is_visible_to_public関数で判定（is_public AND account_visibility）
-CREATE POLICY "Users can view public visit logs" ON visit_logs
+-- visit_logsはposts.idを参照するため、postsのRLSで制御される
+CREATE POLICY "Users can view visit logs via posts" ON visit_logs
   FOR SELECT TO authenticated USING (
-    is_visible_to_public(user_id, is_public)
+    EXISTS (
+      SELECT 1 FROM posts
+      WHERE posts.id = visit_logs.post_id
+        AND (
+          (SELECT auth.uid()) = posts.user_id
+          OR is_visible_to_public(posts.user_id, posts.is_public)
+        )
+    )
   );
 
 CREATE POLICY "Users can insert own visit logs" ON visit_logs
-  FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
+  FOR INSERT TO authenticated WITH CHECK (
+    EXISTS (
+      SELECT 1 FROM posts
+      WHERE posts.id = visit_logs.post_id
+        AND (SELECT auth.uid()) = posts.user_id
+        AND posts.post_type = 'visit_log'
+    )
+  );
+
 CREATE POLICY "Users can update own visit logs" ON visit_logs
-  FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id);
+  FOR UPDATE TO authenticated USING (
+    EXISTS (
+      SELECT 1 FROM posts
+      WHERE posts.id = visit_logs.post_id
+        AND (SELECT auth.uid()) = posts.user_id
+    )
+  );
+
 CREATE POLICY "Users can delete own visit logs" ON visit_logs
-  FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
+  FOR DELETE TO authenticated USING (
+    EXISTS (
+      SELECT 1 FROM posts
+      WHERE posts.id = visit_logs.post_id
+        AND (SELECT auth.uid()) = posts.user_id
+    )
+  );
 
 -- personal_logs: 自分のみ（完全分離）
 CREATE POLICY "Users can view own personal logs" ON personal_logs
