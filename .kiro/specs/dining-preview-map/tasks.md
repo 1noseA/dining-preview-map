@@ -18,7 +18,7 @@
   - 基本的なディレクトリ構造を作成する（app/、lib/、features/、types/）
   - _Requirements: 10.1_
 
-- [ ] 1.2 (P) Supabaseプロジェクトの設定と接続
+- [x] 1.2 (P) Supabaseプロジェクトの設定と接続
   - Supabaseプロジェクトを作成し、環境変数を設定する
   - @supabase/supabase-jsと@supabase/ssrをインストールする
   - ブラウザ用クライアント（lib/supabase/client.ts）を作成する
